@@ -38,15 +38,15 @@ import {
 import { FeatureFlagId, useIsFeatureEnabled } from '@/hooks/use-feature-flags';
 import { useSidePanel } from '@/hooks/use-side-panel';
 import { useTenantDetails } from '@/hooks/use-tenant';
-import api, {
-  V1TaskStatus,
+import type {
   V1TaskSummary,
   V1WorkflowRunDetails,
   WorkflowRunShapeForWorkflowRunDetails,
 } from '@/lib/api';
+import api, { V1TaskStatus } from '@/lib/api';
 import { preferredWorkflowRunViewAtom } from '@/lib/atoms';
 import { getErrorStatus, shouldRetryQueryError } from '@/lib/error-utils';
-import { prettyPrintIfValidJson } from '@/lib/utils';
+import { formatErrorForDisplay } from '@/lib/utils';
 import { isBeforeRetention } from '@/lib/utils/retention';
 import { ResourceNotFound } from '@/pages/error/components/resource-not-found';
 import { appRoutes, tenantRunRoute } from '@/router';
@@ -55,7 +55,7 @@ import { useParams } from '@tanstack/react-router';
 import { isAxiosError } from 'axios';
 import { useAtom } from 'jotai';
 import { RefreshCcw } from 'lucide-react';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 
 class StatusError extends Error {
   status: number;
@@ -95,7 +95,7 @@ const GraphView = ({
   const [view] = useAtom(preferredWorkflowRunViewAtom);
 
   const showGraphView =
-    view == 'graph' && shape.some((task) => task.childrenStepIds.length > 0);
+    view === 'graph' && shape.some((task) => task.childrenStepIds.length > 0);
 
   return showGraphView ? (
     <WorkflowRunVisualizer setSelectedTaskRunId={handleTaskRunExpand} />
@@ -150,7 +150,7 @@ export default function Run() {
   // Once we've shown the redirect-404 page, stay on it during subsequent refetches
   // instead of flashing back to the full-page spinner (which would unmount the component
   // and reset the icon spin animation state).
-  const seenRedirect404 = useRef(false);
+  const [seenRedirect404, setSeenRedirect404] = useState(false);
 
   const taskRunQuery = useQuery({
     queryKey: ['workflow-run', run],
@@ -204,19 +204,17 @@ export default function Run() {
   if (
     taskRunQuery.isError &&
     wasRedirectedFromTrigger === true &&
-    getErrorStatus(taskRunQuery.error) === 404
+    getErrorStatus(taskRunQuery.error) === 404 &&
+    !seenRedirect404
   ) {
-    seenRedirect404.current = true;
+    setSeenRedirect404(true);
   }
 
-  if (taskRunQuery.isLoading && !seenRedirect404.current) {
+  if (taskRunQuery.isLoading && !seenRedirect404) {
     return <Spinner />;
   }
 
-  if (
-    taskRunQuery.isError ||
-    (seenRedirect404.current && taskRunQuery.isLoading)
-  ) {
+  if (taskRunQuery.isError || (seenRedirect404 && taskRunQuery.isLoading)) {
     const status = taskRunQuery.isError
       ? getErrorStatus(taskRunQuery.error)
       : 404;
@@ -238,7 +236,7 @@ export default function Run() {
           primaryAction={{
             label: 'Try refreshing',
             icon: RefreshCcw,
-            actionOverride: () => taskRunQuery.refetch(),
+            actionOverride: () => void taskRunQuery.refetch(),
           }}
         />
       );
@@ -414,6 +412,17 @@ function ExpandedWorkflowRun({ id }: { id: string }) {
   const inputData = JSON.stringify(workflowRun.input || {});
   const additionalMetadata = workflowRun.additionalMetadata;
 
+  const displayedStatus =
+    workflowRun.status === V1TaskStatus.RUNNING && !workflowRun.startedAt
+      ? V1TaskStatus.QUEUED
+      : workflowRun.status;
+
+  // A failed run shows its error in the Output tab.
+  const failed = workflowRun.status === V1TaskStatus.FAILED;
+  const output: ReturnType<typeof formatErrorForDisplay> = failed
+    ? formatErrorForDisplay(workflowRun.errorMessage || '')
+    : { code: JSON.stringify(workflowRun.output, null, 2), language: 'json' };
+
   return (
     <div className="flex h-full w-full flex-1 flex-col min-h-0">
       <div className="mx-auto flex h-full w-full flex-1 min-h-0 flex-col px-4 pt-2 sm:px-6 lg:px-8">
@@ -421,8 +430,8 @@ function ExpandedWorkflowRun({ id }: { id: string }) {
         <Separator className="my-4" />
         <div className="mb-4 flex flex-row gap-x-4">
           <p className="font-semibold">Status</p>
-          <Badge variant={statusToBadgeVariant(workflowRun.status)}>
-            {workflowRun.status}
+          <Badge variant={statusToBadgeVariant(displayedStatus)}>
+            {displayedStatus}
           </Badge>
         </div>
         <div className="h-4" />
@@ -444,7 +453,7 @@ function ExpandedWorkflowRun({ id }: { id: string }) {
           </TabsList>
           <PausedWorkflowNotice
             workflowId={workflowRun.workflowId}
-            status={workflowRun.status}
+            status={displayedStatus}
           />
           <TabsContent
             value="overview"
@@ -499,12 +508,9 @@ function ExpandedWorkflowRun({ id }: { id: string }) {
                     className="flex-1 min-h-0 overflow-hidden"
                     maxHeight="100%"
                     minHeight="100%"
-                    language="json"
-                    code={
-                      workflowRun.status === V1TaskStatus.FAILED
-                        ? prettyPrintIfValidJson(workflowRun.errorMessage || '')
-                        : JSON.stringify(workflowRun.output, null, 2)
-                    }
+                    language={output.language}
+                    code={output.code}
+                    copyCode={failed ? workflowRun.errorMessage : undefined}
                   />
                 )}
               </TabsContent>

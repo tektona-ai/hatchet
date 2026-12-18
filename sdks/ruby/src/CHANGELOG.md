@@ -5,6 +5,60 @@ All notable changes to Hatchet's Ruby SDK will be documented in this changelog.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.3] - 2026-12-08
+
+### Changed
+
+- Regenerated protobuf bindings for `requires_auth` on `CreateWorkflowVersionRequest` and `auth_context` on `AssignedAction`, which the engine uses for sandbox run tokens. Nothing in the Ruby SDK reads them yet.
+
+## [0.13.2] - 2026-12-02
+
+### Changed
+
+- Internal names in the durable event listener now say "satisfied entry" instead of "completion", matching the engine. No behavior change.
+
+## [0.13.1] - 2026-11-30
+
+### Added
+
+- Optional field `capabilities` on the `APIToken` and `CreateAPITokenRequest` REST types, the capabilities that limit which REST operations and gRPC procedures an API token can call. Tokens created without it hold `all`.
+- `api_token_capability_list` and `tenant_role_list` REST methods, which list the capabilities an API token can hold and the roles a tenant member can hold.
+
+## [0.13.0] - 2026-11-23
+
+### Added
+
+- `max_reassignments_allowed:` option on tasks and durable tasks, the number of times a task can be reassigned to a new worker (when its worker stops heartbeating or never acknowledges the assignment) before it fails instead. Set it to `0` to never reassign a task, for example when re-running it is unsafe or when it crashes its worker. When unset, the server's default limit applies; the server's limit also caps this value. Raises `ArgumentError` for negative values.
+
+### Fixed
+
+- The `Hatchet::BatchTaskConfig` docs no longer say a batch flushes once `group_max_runs` is exceeded. While a group has `group_max_runs` batches running, its ready batches stay buffered. The docs also give the engine defaults: `max_interval_ms` is 1000, measured from when a batch's first item is buffered, and `group_max_runs` is 100.
+
+## [0.12.4] - 2026-11-17
+
+### Fixed
+
+- Triggering a run, bulk triggering and pushing events, one at a time or in bulk, now retry when the engine throttles the call with `RESOURCE_EXHAUSTED` and a `google.rpc.RetryInfo` detail, waiting the delay the server asks for. Other errors, including `RESOURCE_EXHAUSTED` without `RetryInfo`, are raised at once as before. The wait doubles with each retry up to 5 seconds and is extended by a random amount of up to 20%, so that clients throttled together do not all retry at the same moment. At most 5 attempts are made, and a call the server asks to wait longer than 5 seconds fails at once with the server's error.
+
+## [0.12.3] - 2026-11-16
+
+### Fixed
+
+- The REST client accepts the `BATCH_BUFFERED` task event type and the `STREAM_TOPIC`, `STREAM_MESSAGE` and `STREAM_RETENTION` tenant resources, which the engine already returns.
+
+## [0.12.2] - 2026-11-10
+
+### Fixed
+
+- Task `wait_for` and `skip_if` conditions grouped with `Hatchet.or_`, and `Hatchet::ParentCondition`s, were silently dropped at workflow registration, so those tasks ran without waiting or skipping. They are now registered with the engine.
+- `Context#was_skipped?` returns true only for a parent the engine marked as skipped, instead of for any parent whose output is missing.
+
+## [0.12.1] - 2026-11-02
+
+### Added
+
+- `TenantEntitlements#sandbox_operator`, the tenant's sandbox entitlement.
+
 ## [0.12.0] - 2026-10-26
 
 ### Added

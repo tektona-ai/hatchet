@@ -28,6 +28,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/pkg/config/limits"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
 	"github.com/hatchet-dev/hatchet/pkg/repository/olapagg"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
@@ -68,7 +69,7 @@ func checkTasksWithPayloads(includePayloads bool, numTasks int) error {
 type ListTaskRunOpts struct {
 	CreatedAfter time.Time
 
-	Statuses []sqlcv1.V1ReadableStatusOlap
+	Statuses []enums.V1ReadableStatusOlap
 
 	WorkflowIds []uuid.UUID
 
@@ -98,7 +99,7 @@ type ListTaskRunOpts struct {
 type ListWorkflowRunOpts struct {
 	CreatedAfter time.Time
 
-	Statuses []sqlcv1.V1ReadableStatusOlap
+	Statuses []enums.V1ReadableStatusOlap
 
 	WorkflowIds []uuid.UUID
 
@@ -134,29 +135,29 @@ type ReadTaskRunMetricsOpts struct {
 }
 
 type WorkflowRunData struct {
-	AdditionalMetadata   []byte                      `json:"additional_metadata"`
-	CreatedAt            pgtype.Timestamptz          `json:"created_at"`
-	DisplayName          string                      `json:"display_name"`
-	ErrorMessage         string                      `json:"error_message"`
-	ExternalID           uuid.UUID                   `json:"external_id"`
-	FinishedAt           pgtype.Timestamptz          `json:"finished_at"`
-	ID                   int64                       `json:"id"`
-	Input                []byte                      `json:"input"`
-	InsertedAt           pgtype.Timestamptz          `json:"inserted_at"`
-	Kind                 sqlcv1.V1RunKind            `json:"kind"`
-	Output               []byte                      `json:"output,omitempty"`
-	ParentTaskExternalId *uuid.UUID                  `json:"parent_task_external_id,omitempty"`
-	ReadableStatus       sqlcv1.V1ReadableStatusOlap `json:"readable_status"`
-	StepId               *uuid.UUID                  `json:"step_id,omitempty"`
-	StartedAt            pgtype.Timestamptz          `json:"started_at"`
-	TaskExternalId       *uuid.UUID                  `json:"task_external_id,omitempty"`
-	TaskId               *int64                      `json:"task_id,omitempty"`
-	TaskInsertedAt       *pgtype.Timestamptz         `json:"task_inserted_at,omitempty"`
-	TenantID             uuid.UUID                   `json:"tenant_id"`
-	WorkflowID           uuid.UUID                   `json:"workflow_id"`
-	WorkflowVersionId    uuid.UUID                   `json:"workflow_version_id"`
-	RetryCount           *int                        `json:"retry_count,omitempty"`
-	IdempotencyKey       *string                     `json:"idempotency_key"`
+	AdditionalMetadata   []byte                     `json:"additional_metadata"`
+	CreatedAt            pgtype.Timestamptz         `json:"created_at"`
+	DisplayName          string                     `json:"display_name"`
+	ErrorMessage         string                     `json:"error_message"`
+	ExternalID           uuid.UUID                  `json:"external_id"`
+	FinishedAt           pgtype.Timestamptz         `json:"finished_at"`
+	ID                   int64                      `json:"id"`
+	Input                []byte                     `json:"input"`
+	InsertedAt           pgtype.Timestamptz         `json:"inserted_at"`
+	Kind                 enums.V1RunKind            `json:"kind"`
+	Output               []byte                     `json:"output,omitempty"`
+	ParentTaskExternalId *uuid.UUID                 `json:"parent_task_external_id,omitempty"`
+	ReadableStatus       enums.V1ReadableStatusOlap `json:"readable_status"`
+	StepId               *uuid.UUID                 `json:"step_id,omitempty"`
+	StartedAt            pgtype.Timestamptz         `json:"started_at"`
+	TaskExternalId       *uuid.UUID                 `json:"task_external_id,omitempty"`
+	TaskId               *int64                     `json:"task_id,omitempty"`
+	TaskInsertedAt       *pgtype.Timestamptz        `json:"task_inserted_at,omitempty"`
+	TenantID             uuid.UUID                  `json:"tenant_id"`
+	WorkflowID           uuid.UUID                  `json:"workflow_id"`
+	WorkflowVersionId    uuid.UUID                  `json:"workflow_version_id"`
+	RetryCount           *int                       `json:"retry_count,omitempty"`
+	IdempotencyKey       *string                    `json:"idempotency_key"`
 }
 
 type V1WorkflowRunPopulator struct {
@@ -233,7 +234,7 @@ type UpdateTaskStatusRow struct {
 	TenantId       uuid.UUID
 	TaskId         int64
 	TaskInsertedAt pgtype.Timestamptz
-	ReadableStatus sqlcv1.V1ReadableStatusOlap
+	ReadableStatus enums.V1ReadableStatusOlap
 	ExternalId     uuid.UUID
 	LatestWorkerId uuid.UUID
 	WorkflowId     uuid.UUID
@@ -246,7 +247,7 @@ type UpdateDAGStatusRow struct {
 	TenantId       uuid.UUID
 	DagId          int64
 	DagInsertedAt  pgtype.Timestamptz
-	ReadableStatus sqlcv1.V1ReadableStatusOlap
+	ReadableStatus enums.V1ReadableStatusOlap
 	ExternalId     uuid.UUID
 	WorkflowId     uuid.UUID
 }
@@ -270,8 +271,14 @@ type TaskEventWithPayloads struct {
 
 type OLAPRepository interface {
 	UpdateTablePartitions(ctx context.Context) error
+	SetAuditLogArchiveStore(store AuditLogArchiveStore, rowsPerFile int32)
+	ArchiveAuditLogPartitions(ctx context.Context, opts ArchiveAuditLogPartitionsOpts) error
+	// CreateAuditLogs inserts a batch from the audit log outbox. A batch can be delivered more than
+	// once, so an entry already stored with the same tenant ID, inserted-at and ID is skipped.
+	CreateAuditLogs(ctx context.Context, entries []AuditLogEntry) error
 	SetReadReplicaPool(pool *fairpool.Pool)
 	Aggregates() *olapagg.Aggregator
+	AddStreamBytes(ctx context.Context, usage []TenantStreamBytes) error
 	SetPayloadStoreOnSeparateDatabase(store PayloadStoreRepository)
 
 	ReadTaskRun(ctx context.Context, taskExternalId uuid.UUID) (*sqlcv1.V1TasksOlap, error)
@@ -280,6 +287,7 @@ type OLAPRepository interface {
 
 	ListTasks(ctx context.Context, tenantId uuid.UUID, opts ListTaskRunOpts) ([]*TaskWithPayloads, int, error)
 	ListWorkflowRuns(ctx context.Context, tenantId uuid.UUID, opts ListWorkflowRunOpts) ([]*WorkflowRunData, int, error)
+	ListFailedWorkflowRunsByFinishedAt(ctx context.Context, tenantId uuid.UUID, finishedAfter, finishedThrough time.Time, limit int) ([]*WorkflowRunData, error)
 	CountTasks(ctx context.Context, tenantId uuid.UUID, opts ListTaskRunOpts) (int, error)
 	CountWorkflowRuns(ctx context.Context, tenantId uuid.UUID, opts ListWorkflowRunOpts) (int, error)
 	ListTaskRunEvents(ctx context.Context, tenantId uuid.UUID, taskId int64, taskInsertedAt pgtype.Timestamptz, limit, offset *int64) ([]*sqlcv1.ListTaskEventsRow, error)
@@ -310,7 +318,7 @@ type OLAPRepository interface {
 	ListEventKeys(ctx context.Context, tenantId uuid.UUID) ([]string, error)
 
 	GetDAGDurations(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID, minInsertedAt pgtype.Timestamptz) (map[string]*sqlcv1.GetDagDurationsRow, error)
-	GetTaskDurationsByTaskIds(ctx context.Context, tenantId uuid.UUID, taskIds []int64, taskInsertedAts []pgtype.Timestamptz, readableStatuses []sqlcv1.V1ReadableStatusOlap) (map[int64]*sqlcv1.GetTaskDurationsByTaskIdsRow, error)
+	GetTaskDurationsByTaskIds(ctx context.Context, tenantId uuid.UUID, taskIds []int64, taskInsertedAts []pgtype.Timestamptz, readableStatuses []enums.V1ReadableStatusOlap) (map[int64]*sqlcv1.GetTaskDurationsByTaskIdsRow, error)
 	GetTaskStartedTimestamps(ctx context.Context, tenantId uuid.UUID, taskIds []int64, taskInsertedAts []time.Time, retryCounts []int32) ([]*sqlcv1.GetTaskStartedTimestampsRow, error)
 
 	CreateIncomingWebhookValidationFailureLogs(ctx context.Context, tenantId uuid.UUID, opts []CreateIncomingWebhookFailureLogOpts) error
@@ -327,7 +335,7 @@ type OLAPRepository interface {
 
 	CountOLAPTempTableSizeForDAGStatusUpdates(ctx context.Context) (int64, error)
 	CountOLAPTempTableSizeForTaskStatusUpdates(ctx context.Context) (int64, error)
-	ListYesterdayRunCountsByStatus(ctx context.Context) (map[sqlcv1.V1ReadableStatusOlap]int64, error)
+	ListYesterdayRunCountsByStatus(ctx context.Context) (map[enums.V1ReadableStatusOlap]int64, error)
 
 	CreateSpans(ctx context.Context, tenantId uuid.UUID, opts *CreateSpansOpts) error
 	ListSpansByTraceId(ctx context.Context, tenantId uuid.UUID, traceId []byte, offset, limit int64) (*ListSpansResult, error)
@@ -348,33 +356,53 @@ type OLAPRepositoryImpl struct {
 
 	olapRetentionPeriod time.Duration
 
-	shouldManageOptionalTablePartitions bool
-	shouldPartitionOtelTables           bool
+	// makes the metrics queries fall back to the raw run tables for buckets before the aggregate triggers were set up
+	includeRawDataInAggregates bool
 
 	statusUpdateBatchSizeLimits StatusUpdateBatchSizeLimits
 
 	aggregates *olapagg.Aggregator
+
+	auditLogArchiveStore       AuditLogArchiveStore
+	auditLogArchiveRowsPerFile int32
 }
 
+// NewOLAPRepositoryFromPool builds an OLAP repository on a dedicated, ungated pool. See
+// NewOLAPRepositoryFromFairPool for one that honours fairpool caps.
 func NewOLAPRepositoryFromPool(
 	pool *pgxpool.Pool,
 	l *zerolog.Logger,
 	olapRetentionPeriod time.Duration,
 	tenantLimitConfig limits.LimitConfigFile, enforceLimits bool,
-	shouldManageOptionalTablePartitions bool,
 	payloadStoreOpts PayloadStoreRepositoryOpts,
 	statusUpdateBatchSizeLimits StatusUpdateBatchSizeLimits,
 	cacheDuration time.Duration,
-	shouldPartitionOtelTables bool,
+	includeRawDataInAggregates bool,
+) (OLAPRepository, func() error) {
+	return NewOLAPRepositoryFromFairPool(fairpool.Ungated(pool), l, olapRetentionPeriod, tenantLimitConfig, enforceLimits, payloadStoreOpts, statusUpdateBatchSizeLimits, cacheDuration, includeRawDataInAggregates)
+}
+
+// NewOLAPRepositoryFromFairPool builds an OLAP repository on a dedicated pool for a separate OLAP
+// database. Partition DDL runs on the pool's underlying connections, since there is no pgbouncer
+// in front of it.
+func NewOLAPRepositoryFromFairPool(
+	pool *fairpool.Pool,
+	l *zerolog.Logger,
+	olapRetentionPeriod time.Duration,
+	tenantLimitConfig limits.LimitConfigFile, enforceLimits bool,
+	payloadStoreOpts PayloadStoreRepositoryOpts,
+	statusUpdateBatchSizeLimits StatusUpdateBatchSizeLimits,
+	cacheDuration time.Duration,
+	includeRawDataInAggregates bool,
 ) (OLAPRepository, func() error) {
 	v := validator.NewDefaultValidator()
 
-	shared, cleanupShared := newSharedRepository(fairpool.Ungated(pool), pool, v, l, payloadStoreOpts, tenantLimitConfig, enforceLimits, cacheDuration, false)
+	shared, cleanupShared := newSharedRepository(pool, pool.Unwrap(), v, l, payloadStoreOpts, tenantLimitConfig, enforceLimits, cacheDuration, false, false)
 
-	return newOLAPRepository(shared, olapRetentionPeriod, shouldManageOptionalTablePartitions, shouldPartitionOtelTables, statusUpdateBatchSizeLimits), cleanupShared
+	return newOLAPRepository(shared, olapRetentionPeriod, statusUpdateBatchSizeLimits, includeRawDataInAggregates), cleanupShared
 }
 
-func newOLAPRepository(shared *sharedRepository, olapRetentionPeriod time.Duration, shouldManageOptionalTablePartitions bool, shouldPartitionOtelTables bool, statusUpdateBatchSizeLimits StatusUpdateBatchSizeLimits) OLAPRepository {
+func newOLAPRepository(shared *sharedRepository, olapRetentionPeriod time.Duration, statusUpdateBatchSizeLimits StatusUpdateBatchSizeLimits, includeRawDataInAggregates bool) OLAPRepository {
 	eventCache, err := lru.New[string, bool](100000)
 
 	if err != nil {
@@ -385,14 +413,13 @@ func newOLAPRepository(shared *sharedRepository, olapRetentionPeriod time.Durati
 	aggOpts.Partitions = NUM_PARTITIONS
 
 	return &OLAPRepositoryImpl{
-		sharedRepository:                    shared,
-		readPool:                            shared.pool,
-		eventCache:                          eventCache,
-		olapRetentionPeriod:                 olapRetentionPeriod,
-		shouldManageOptionalTablePartitions: shouldManageOptionalTablePartitions,
-		shouldPartitionOtelTables:           shouldPartitionOtelTables,
-		statusUpdateBatchSizeLimits:         statusUpdateBatchSizeLimits,
-		aggregates:                          olapagg.New(shared.pool.ForShared(), shared.l, aggOpts),
+		sharedRepository:            shared,
+		readPool:                    shared.pool,
+		eventCache:                  eventCache,
+		olapRetentionPeriod:         olapRetentionPeriod,
+		includeRawDataInAggregates:  includeRawDataInAggregates,
+		statusUpdateBatchSizeLimits: statusUpdateBatchSizeLimits,
+		aggregates:                  olapagg.New(shared.pool.ForShared(), shared.l, aggOpts),
 	}
 }
 
@@ -403,9 +430,7 @@ func (r *OLAPRepositoryImpl) Aggregates() *olapagg.Aggregator {
 // aggregatesCompleteFrom returns the first bucket the aggregates count completely. It is the epoch
 // when they are complete for all time.
 func (r *OLAPRepositoryImpl) aggregatesCompleteFrom(ctx context.Context, db sqlcv1.DBTX) (pgtype.Timestamptz, error) {
-	// only the cloud Timescale database leaves partition management to Timescale, and it is also the
-	// only database whose aggregates were backfilled
-	if !r.shouldManageOptionalTablePartitions {
+	if !r.includeRawDataInAggregates {
 		return sqlchelpers.TimestamptzFromTime(time.Unix(0, 0).UTC()), nil
 	}
 
@@ -450,11 +475,20 @@ func runPartitionDDLWithLockTimeout(ctx context.Context, pool *pgxpool.Pool, log
 	return commit(ctx)
 }
 
-func (r *OLAPRepositoryImpl) createOptionalTablePartitions(ctx context.Context, tx pgx.Tx, date time.Time) error {
-	creations, err := r.queries.CreateOLAPOptionalTablePartitions(ctx, tx, pgtype.Date{Time: date, Valid: true})
+func (r *OLAPRepositoryImpl) createPartitionsForDate(ctx context.Context, tx pgx.Tx, date time.Time) error {
+	creations, err := r.queries.CreateOLAPPartitions(ctx, tx, sqlcv1.CreateOLAPPartitionsParams{
+		Date:       pgtype.Date{Time: date, Valid: true},
+		Partitions: NUM_PARTITIONS,
+	})
 
 	if err != nil {
 		return err
+	}
+
+	if creations.V1PayloadsOlap > 0 {
+		if err := createExternalIdUniqueConstraintsOnDailyPartitions(ctx, tx, "v1_payloads_olap", date); err != nil {
+			return err
+		}
 	}
 
 	if creations.V1LookupTableOlap > 0 {
@@ -493,88 +527,21 @@ func (r *OLAPRepositoryImpl) UpdateTablePartitions(ctx context.Context) error {
 	// and not all can run inside of a transaction (e.g. DETACH PARTITION CONCURRENTLY),
 	// so they cannot go through pgbouncer when it's configured.
 	//
-	// Each CreateXxx call runs in its own short-lock_timeout transaction so we fail fast
+	// Each day's partitions are created in their own short-lock_timeout transaction so we fail fast
 	// (ErrPartitionLockConflict) if ANALYZE is holding a conflicting lock.
 	if err = runPartitionDDLWithLockTimeout(ctx, r.ddlPool, r.l, func(tx pgx.Tx) error {
-		todayCreations, err := r.queries.CreateOLAPPartitions(ctx, tx, sqlcv1.CreateOLAPPartitionsParams{
-			Date:       pgtype.Date{Time: today, Valid: true},
-			Partitions: NUM_PARTITIONS,
-		})
-
-		if err != nil {
-			return err
-		}
-
-		if todayCreations.V1PayloadsOlap > 0 {
-			return createExternalIdUniqueConstraintsOnDailyPartitions(ctx, tx, "v1_payloads_olap", today)
-		}
-
-		return nil
+		return r.createPartitionsForDate(ctx, tx, today)
 	}); err != nil {
 		return err
-	}
-
-	if r.shouldManageOptionalTablePartitions {
-		if err = runPartitionDDLWithLockTimeout(ctx, r.ddlPool, r.l, func(tx pgx.Tx) error {
-			return r.createOptionalTablePartitions(ctx, tx, today)
-		}); err != nil {
-			return err
-		}
-	}
-
-	if r.shouldPartitionOtelTables {
-		if err = runPartitionDDLWithLockTimeout(ctx, r.ddlPool, r.l, func(tx pgx.Tx) error {
-			return r.queries.CreateOLAPOtelPartitions(ctx, tx, pgtype.Date{Time: today, Valid: true})
-		}); err != nil {
-			return err
-		}
 	}
 
 	if err = runPartitionDDLWithLockTimeout(ctx, r.ddlPool, r.l, func(tx pgx.Tx) error {
-		tomorrowCreations, err := r.queries.CreateOLAPPartitions(ctx, tx, sqlcv1.CreateOLAPPartitionsParams{
-			Date:       pgtype.Date{Time: tomorrow, Valid: true},
-			Partitions: NUM_PARTITIONS,
-		})
-
-		if err != nil {
-			return err
-		}
-
-		if tomorrowCreations.V1PayloadsOlap > 0 {
-			return createExternalIdUniqueConstraintsOnDailyPartitions(ctx, tx, "v1_payloads_olap", tomorrow)
-		}
-
-		return nil
+		return r.createPartitionsForDate(ctx, tx, tomorrow)
 	}); err != nil {
 		return err
 	}
 
-	if r.shouldManageOptionalTablePartitions {
-		if err = runPartitionDDLWithLockTimeout(ctx, r.ddlPool, r.l, func(tx pgx.Tx) error {
-			return r.createOptionalTablePartitions(ctx, tx, tomorrow)
-		}); err != nil {
-			return err
-		}
-	}
-
-	if r.shouldPartitionOtelTables {
-		if err = runPartitionDDLWithLockTimeout(ctx, r.ddlPool, r.l, func(tx pgx.Tx) error {
-			return r.queries.CreateOLAPOtelPartitions(ctx, tx, pgtype.Date{Time: tomorrow, Valid: true})
-		}); err != nil {
-			return err
-		}
-	}
-
-	params := sqlcv1.ListOLAPPartitionsBeforeDateParams{
-		Shouldmanageoptionaltablepartitions: r.shouldManageOptionalTablePartitions,
-		Shouldpartitionoteltables:           r.shouldPartitionOtelTables,
-		Date: pgtype.Date{
-			Time:  removeBefore,
-			Valid: true,
-		},
-	}
-
-	partitions, err := r.queries.ListOLAPPartitionsBeforeDate(ctx, r.ddlPool, params)
+	partitions, err := r.queries.ListOLAPPartitionsBeforeDate(ctx, r.ddlPool, pgtype.Date{Time: removeBefore, Valid: true})
 
 	if err != nil {
 		return err
@@ -762,7 +729,7 @@ func (r *OLAPRepositoryImpl) ReadWorkflowRun(ctx context.Context, workflowRunExt
 		Kind:               PayloadKindTaskInput,
 	}
 
-	if row.Kind == sqlcv1.V1RunKindDAG {
+	if row.Kind == enums.V1RunKindDAG {
 		inputOpts = ReadOLAPPayloadOpts{
 			ExternalId:         row.ExternalID,
 			InsertedAt:         row.InsertedAt,
@@ -917,7 +884,7 @@ func (r *OLAPRepositoryImpl) ReadTaskRunData(ctx context.Context, tenantId uuid.
 			Priority:              taskRun.Priority,
 			Sticky:                taskRun.Sticky,
 			DisplayName:           taskRun.DisplayName,
-			AdditionalMetadata:    taskRun.AdditionalMetadata,
+			AdditionalMetadata:    taskRun.RunAdditionalMetadata,
 			ParentTaskExternalID:  taskRun.ParentTaskExternalID,
 			Status:                taskRun.Status,
 			WorkflowRunID:         workflowRunId,
@@ -1177,52 +1144,54 @@ func (r *OLAPRepositoryImpl) ListTasksByIdAndInsertedAt(ctx context.Context, ten
 	return result, nil
 }
 
-func readableStatusesOrDefault(statuses []sqlcv1.V1ReadableStatusOlap) []string {
+func readableStatusesOrDefault(statuses []enums.V1ReadableStatusOlap) []string {
 	if len(statuses) == 0 {
 		return []string{
-			string(sqlcv1.V1ReadableStatusOlapQUEUED),
-			string(sqlcv1.V1ReadableStatusOlapRUNNING),
-			string(sqlcv1.V1ReadableStatusOlapCOMPLETED),
-			string(sqlcv1.V1ReadableStatusOlapCANCELLED),
-			string(sqlcv1.V1ReadableStatusOlapFAILED),
+			string(enums.V1ReadableStatusOlapQUEUED),
+			string(enums.V1ReadableStatusOlapRUNNING),
+			string(enums.V1ReadableStatusOlapCOMPLETED),
+			string(enums.V1ReadableStatusOlapCANCELLED),
+			string(enums.V1ReadableStatusOlapFAILED),
 		}
 	}
 
-	return enumerables.Map(statuses, func(status sqlcv1.V1ReadableStatusOlap) string {
+	return enumerables.Map(statuses, func(status enums.V1ReadableStatusOlap) string {
 		return string(status)
 	})
 }
 
-type additionalMetadataFilterParams struct {
-	ContainsAll []byte
-	Keys        []string
-	Values      []string
-}
+func metadataContainmentObjects(additionalMetadata map[string]interface{}, operator AdditionalMetadataOperator) ([][]byte, error) {
+	if len(additionalMetadata) == 0 {
+		return nil, nil
+	}
 
-func additionalMetadataFilterParamsFromOpts(additionalMetadata map[string]interface{}, operator AdditionalMetadataOperator) (additionalMetadataFilterParams, error) {
-	if operator == AdditionalMetadataOperatorAnd && len(additionalMetadata) > 0 {
-		containsAll, err := json.Marshal(additionalMetadata)
+	if operator == AdditionalMetadataOperatorAnd {
+		object, err := json.Marshal(additionalMetadata)
 
 		if err != nil {
-			return additionalMetadataFilterParams{}, err
+			return nil, err
 		}
 
-		return additionalMetadataFilterParams{ContainsAll: containsAll}, nil
+		return [][]byte{object}, nil
 	}
 
-	// Keys and Values must stay nil when there are no filters, since the queries skip the filter on `IS NULL`
-	var keys, values []string
+	objects := make([][]byte, 0, len(additionalMetadata))
 
 	for key, value := range additionalMetadata {
-		keys = append(keys, key)
-		values = append(values, value.(string))
+		object, err := json.Marshal(map[string]interface{}{key: value})
+
+		if err != nil {
+			return nil, err
+		}
+
+		objects = append(objects, object)
 	}
 
-	return additionalMetadataFilterParams{Keys: keys, Values: values}, nil
+	return objects, nil
 }
 
 func listTasksParamsFromOpts(tenantId uuid.UUID, opts ListTaskRunOpts) (sqlcv1.ListTasksOlapParams, error) {
-	metadataFilters, err := additionalMetadataFilterParamsFromOpts(opts.AdditionalMetadata, opts.AdditionalMetadataOperator)
+	metadataContainsAny, err := metadataContainmentObjects(opts.AdditionalMetadata, opts.AdditionalMetadataOperator)
 
 	if err != nil {
 		return sqlcv1.ListTasksOlapParams{}, err
@@ -1237,9 +1206,7 @@ func listTasksParamsFromOpts(tenantId uuid.UUID, opts ListTaskRunOpts) (sqlcv1.L
 		TriggeringEventExternalId:     opts.TriggeringEventExternalId,
 		WorkerId:                      opts.WorkerId,
 		IdempotencyKeys:               opts.IdempotencyKeys,
-		AdditionalMetadataContainsAll: metadataFilters.ContainsAll,
-		Keys:                          metadataFilters.Keys,
-		Values:                        metadataFilters.Values,
+		AdditionalMetadataContainsAny: metadataContainsAny,
 	}
 
 	if len(opts.WorkflowIds) > 0 {
@@ -1261,17 +1228,14 @@ func countTasksParamsFromListTasksParams(listTasksParams sqlcv1.ListTasksOlapPar
 		Until:                         listTasksParams.Until,
 		WorkflowIds:                   listTasksParams.WorkflowIds,
 		WorkerId:                      listTasksParams.WorkerId,
-		Keys:                          listTasksParams.Keys,
-		Values:                        listTasksParams.Values,
 		TriggeringEventExternalId:     listTasksParams.TriggeringEventExternalId,
 		AdditionalMetadataContainsAny: listTasksParams.AdditionalMetadataContainsAny,
-		AdditionalMetadataContainsAll: listTasksParams.AdditionalMetadataContainsAll,
 		IdempotencyKeys:               listTasksParams.IdempotencyKeys,
 	}
 }
 
 func fetchWorkflowRunIdsParamsFromOpts(tenantId uuid.UUID, opts ListWorkflowRunOpts) (sqlcv1.FetchWorkflowRunIdsParams, error) {
-	metadataFilters, err := additionalMetadataFilterParamsFromOpts(opts.AdditionalMetadata, opts.AdditionalMetadataOperator)
+	metadataContainsAny, err := metadataContainmentObjects(opts.AdditionalMetadata, opts.AdditionalMetadataOperator)
 
 	if err != nil {
 		return sqlcv1.FetchWorkflowRunIdsParams{}, err
@@ -1286,9 +1250,7 @@ func fetchWorkflowRunIdsParamsFromOpts(tenantId uuid.UUID, opts ListWorkflowRunO
 		ParentTaskExternalId:          opts.ParentTaskExternalId,
 		TriggeringEventExternalId:     opts.TriggeringEventExternalId,
 		IdempotencyKeys:               opts.IdempotencyKeys,
-		AdditionalMetadataContainsAll: metadataFilters.ContainsAll,
-		Keys:                          metadataFilters.Keys,
-		Values:                        metadataFilters.Values,
+		AdditionalMetadataContainsAny: metadataContainsAny,
 	}
 
 	if len(opts.WorkflowIds) > 0 {
@@ -1391,13 +1353,56 @@ func (r *OLAPRepositoryImpl) ListWorkflowRuns(ctx context.Context, tenantId uuid
 		}
 	}
 
+	res, err := r.populateWorkflowRuns(ctx, readDB, tenantId, workflowRunIds, opts.IncludePayloads)
+
+	if err != nil {
+		return nil, 0, err
+	}
+
+	return res, int(count), nil
+}
+
+// ListFailedWorkflowRunsByFinishedAt returns up to limit FAILED runs with finished_at in (finishedAfter, finishedThrough].
+func (r *OLAPRepositoryImpl) ListFailedWorkflowRunsByFinishedAt(ctx context.Context, tenantId uuid.UUID, finishedAfter, finishedThrough time.Time, limit int) ([]*WorkflowRunData, error) {
+	// replica lag beyond the alert window's lag would skip runs permanently
+	readDB := r.pool.ForTenant(tenantId)
+
+	ctx, span := telemetry.NewSpan(ctx, "list-failed-workflow-runs-by-finished-at-olap")
+	defer span.End()
+
+	rows, err := r.queries.ListFailedWorkflowRunsByFinishedAt(ctx, readDB, sqlcv1.ListFailedWorkflowRunsByFinishedAtParams{
+		Tenantid: tenantId,
+		Lower:    sqlchelpers.TimestamptzFromTime(finishedAfter),
+		Upper:    sqlchelpers.TimestamptzFromTime(finishedThrough),
+		Rowlimit: int32(limit), // nolint: gosec
+	})
+
+	if err != nil {
+		return nil, err
+	}
+
+	runIds := make([]*sqlcv1.FetchWorkflowRunIdsRow, 0, len(rows))
+
+	for _, row := range rows {
+		runIds = append(runIds, &sqlcv1.FetchWorkflowRunIdsRow{
+			ID:         row.ID,
+			InsertedAt: row.InsertedAt,
+			Kind:       row.Kind,
+			ExternalID: row.ExternalID,
+		})
+	}
+
+	return r.populateWorkflowRuns(ctx, readDB, tenantId, runIds, false)
+}
+
+func (r *OLAPRepositoryImpl) populateWorkflowRuns(ctx context.Context, readDB sqlcv1.DBTX, tenantId uuid.UUID, workflowRunIds []*sqlcv1.FetchWorkflowRunIdsRow, includePayloads bool) ([]*WorkflowRunData, error) {
 	runIdsWithDAGs := make([]int64, 0)
 	runInsertedAtsWithDAGs := make([]pgtype.Timestamptz, 0)
 	taskIdsInsertedAts := make([]IdInsertedAt, 0, len(workflowRunIds))
 	retrievePayloadOpts := make([]ReadOLAPPayloadOpts, 0)
 
 	for _, row := range workflowRunIds {
-		if row.Kind == sqlcv1.V1RunKindDAG {
+		if row.Kind == enums.V1RunKindDAG {
 			runIdsWithDAGs = append(runIdsWithDAGs, row.ID)
 			runInsertedAtsWithDAGs = append(runInsertedAtsWithDAGs, row.InsertedAt)
 		} else {
@@ -1408,15 +1413,19 @@ func (r *OLAPRepositoryImpl) ListWorkflowRuns(ctx context.Context, tenantId uuid
 		}
 	}
 
+	runInsertedAtBounds := sqlchelpers.PartitionPruningTimeBounds(runInsertedAtsWithDAGs)
+
 	populatedDAGs, err := r.queries.PopulateDAGMetadata(ctx, readDB, sqlcv1.PopulateDAGMetadataParams{
 		Ids:             runIdsWithDAGs,
 		Insertedats:     runInsertedAtsWithDAGs,
+		Mininsertedat:   runInsertedAtBounds.Min,
+		Maxinsertedat:   runInsertedAtBounds.Max,
 		Tenantid:        tenantId,
-		Includepayloads: opts.IncludePayloads,
+		Includepayloads: includePayloads,
 	})
 
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, 0, err
+		return nil, err
 	}
 
 	dagsToPopulated := make(map[uuid.UUID]*sqlcv1.PopulateDAGMetadataRow)
@@ -1442,10 +1451,10 @@ func (r *OLAPRepositoryImpl) ListWorkflowRuns(ctx context.Context, tenantId uuid
 
 	tasksToPopulated := make(map[uuid.UUID]*sqlcv1.PopulateTaskRunDataRow)
 
-	populatedTasks, err := r.populateTaskRunData(ctx, readDB, tenantId, taskIdsInsertedAts, opts.IncludePayloads)
+	populatedTasks, err := r.populateTaskRunData(ctx, readDB, tenantId, taskIdsInsertedAts, includePayloads)
 
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 
 	for _, task := range populatedTasks {
@@ -1455,18 +1464,18 @@ func (r *OLAPRepositoryImpl) ListWorkflowRuns(ctx context.Context, tenantId uuid
 
 	externalIdToPayload := make(map[uuid.UUID][]byte)
 
-	if opts.IncludePayloads {
+	if includePayloads {
 		externalIdToPayload, err = r.readPayloads(ctx, tenantId, retrievePayloadOpts...)
 
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 	}
 
 	res := make([]*WorkflowRunData, 0)
 
 	for _, row := range workflowRunIds {
-		if row.Kind == sqlcv1.V1RunKindDAG {
+		if row.Kind == enums.V1RunKindDAG {
 			dag, ok := dagsToPopulated[row.ExternalID]
 
 			if !ok {
@@ -1511,7 +1520,7 @@ func (r *OLAPRepositoryImpl) ListWorkflowRuns(ctx context.Context, tenantId uuid
 				StartedAt:            dag.StartedAt,
 				FinishedAt:           dag.FinishedAt,
 				ErrorMessage:         dag.ErrorMessage.String,
-				Kind:                 sqlcv1.V1RunKindDAG,
+				Kind:                 enums.V1RunKindDAG,
 				WorkflowVersionId:    dag.WorkflowVersionID,
 				Output:               outputPayload,
 				Input:                inputPayload,
@@ -1528,11 +1537,11 @@ func (r *OLAPRepositoryImpl) ListWorkflowRuns(ctx context.Context, tenantId uuid
 				continue
 			}
 
-			res = append(res, r.taskToWorkflowRunData(ctx, task, externalIdToPayload, opts.IncludePayloads))
+			res = append(res, r.taskToWorkflowRunData(ctx, task, externalIdToPayload, includePayloads))
 		}
 	}
 
-	return res, int(count), nil
+	return res, nil
 }
 
 func (r *OLAPRepositoryImpl) taskToWorkflowRunData(ctx context.Context, task *sqlcv1.PopulateTaskRunDataRow, payloads map[uuid.UUID][]byte, includePayloads bool) *WorkflowRunData {
@@ -1573,7 +1582,7 @@ func (r *OLAPRepositoryImpl) taskToWorkflowRunData(ctx context.Context, task *sq
 		StartedAt:            task.StartedAt,
 		FinishedAt:           task.FinishedAt,
 		ErrorMessage:         task.ErrorMessage.String,
-		Kind:                 sqlcv1.V1RunKindTASK,
+		Kind:                 enums.V1RunKindTASK,
 		TaskExternalId:       &task.ExternalID,
 		TaskId:               &task.ID,
 		TaskInsertedAt:       &task.InsertedAt,
@@ -1614,11 +1623,11 @@ func (r *OLAPRepositoryImpl) ListWorkflowRunExternalIds(ctx context.Context, ten
 
 	if len(statuses) == 0 {
 		statuses = []string{
-			string(sqlcv1.V1ReadableStatusOlapQUEUED),
-			string(sqlcv1.V1ReadableStatusOlapRUNNING),
-			string(sqlcv1.V1ReadableStatusOlapCOMPLETED),
-			string(sqlcv1.V1ReadableStatusOlapCANCELLED),
-			string(sqlcv1.V1ReadableStatusOlapFAILED),
+			string(enums.V1ReadableStatusOlapQUEUED),
+			string(enums.V1ReadableStatusOlapRUNNING),
+			string(enums.V1ReadableStatusOlapCOMPLETED),
+			string(enums.V1ReadableStatusOlapCANCELLED),
+			string(enums.V1ReadableStatusOlapFAILED),
 		}
 	}
 
@@ -1687,7 +1696,7 @@ func (r *OLAPRepositoryImpl) ListTaskRunEventsByWorkflowRunId(ctx context.Contex
 	rows, err := r.queries.ListTaskEventsForWorkflowRun(ctx, readDB, sqlcv1.ListTaskEventsForWorkflowRunParams{
 		Tenantid:                  tenantId,
 		Workflowrunid:             workflowRunId,
-		IncludeOrchestratorEvents: sqlchelpers.BoolFromBoolean(includeOrchestratorEvents),
+		IncludeOrchestratorEvents: &includeOrchestratorEvents,
 		Eventlimit:                maxTaskEventsPerWorkflowRun,
 	})
 
@@ -1810,7 +1819,7 @@ func getCacheKey(event sqlcv1.CreateTaskEventsOLAPParams) string {
 
 func (r *OLAPRepositoryImpl) prepareStatusUpdateBatch(ctx context.Context, tenantId uuid.UUID, events []sqlcv1.CreateTaskEventsOLAPParams) sqlcv1.UpdateTaskStatusesFromMQParams {
 	type statusRetryCountWorkerIdTuple struct {
-		Status     sqlcv1.V1ReadableStatusOlap
+		Status     enums.V1ReadableStatusOlap
 		RetryCount int32
 		WorkerId   *uuid.UUID
 	}
@@ -1838,7 +1847,7 @@ func (r *OLAPRepositoryImpl) prepareStatusUpdateBatch(ctx context.Context, tenan
 	tenantIds := make([]uuid.UUID, 0)
 	taskIds := make([]int64, 0)
 	taskInsertedAts := make([]pgtype.Timestamptz, 0)
-	statuses := make([]sqlcv1.V1ReadableStatusOlap, 0)
+	statuses := make([]enums.V1ReadableStatusOlap, 0)
 	workerIds := make([]uuid.UUID, 0)
 	retryCounts := make([]int32, 0)
 
@@ -1929,18 +1938,18 @@ func (r *OLAPRepositoryImpl) prepareDAGStatusUpdateBatchFromStatusRows(taskRows 
 // initially written with. A task created directly in a terminal state (skipped, cancelled, failed)
 // never runs, so writing QUEUED and relying on a separate status event to correct it would leave
 // the row's truth dependent on cross-message ordering; instead the insert carries the real status.
-func initialStateToReadableStatus(initialState sqlcv1.V1TaskInitialState) sqlcv1.V1ReadableStatusOlap {
+func initialStateToReadableStatus(initialState sqlcv1.V1TaskInitialState) enums.V1ReadableStatusOlap {
 	switch initialState {
 	case sqlcv1.V1TaskInitialStateFAILED:
-		return sqlcv1.V1ReadableStatusOlapFAILED
+		return enums.V1ReadableStatusOlapFAILED
 	case sqlcv1.V1TaskInitialStateCANCELLED:
-		return sqlcv1.V1ReadableStatusOlapCANCELLED
+		return enums.V1ReadableStatusOlapCANCELLED
 	case sqlcv1.V1TaskInitialStateSKIPPED:
-		return sqlcv1.V1ReadableStatusOlapCOMPLETED
+		return enums.V1ReadableStatusOlapCOMPLETED
 	case sqlcv1.V1TaskInitialStateQUEUED:
-		return sqlcv1.V1ReadableStatusOlapQUEUED
+		return enums.V1ReadableStatusOlapQUEUED
 	default:
-		return sqlcv1.V1ReadableStatusOlapQUEUED
+		return enums.V1ReadableStatusOlapQUEUED
 	}
 }
 
@@ -2184,21 +2193,24 @@ func (r *OLAPRepositoryImpl) UpdateTaskStatuses(ctx context.Context, tenantIds [
 
 			defer rollback()
 
-			minInsertedAt, err := r.queries.FindMinInsertedAtForTaskStatusUpdates(ctx, tx, sqlcv1.FindMinInsertedAtForTaskStatusUpdatesParams{
+			insertedAtBounds, err := r.queries.FindInsertedAtBoundsForTaskStatusUpdates(ctx, tx, sqlcv1.FindInsertedAtBoundsForTaskStatusUpdatesParams{
 				Partitionnumber: int32(partitionNumber), // nolint: gosec
 				Tenantids:       tenantIds,
 				Eventlimit:      batchSizeLimit,
 			})
 
 			if err != nil {
-				return fmt.Errorf("failed to find min inserted at for task status updates: %w", err)
+				return fmt.Errorf("failed to find inserted at bounds for task status updates: %w", err)
 			}
+
+			prunableInsertedAtBounds := prunableTimeBounds(insertedAtBounds.MinInsertedAt, insertedAtBounds.MaxInsertedAt)
 
 			statusUpdateRes, err := r.queries.UpdateTaskStatuses(ctx, tx, sqlcv1.UpdateTaskStatusesParams{
 				Partitionnumber: int32(partitionNumber), // nolint: gosec
 				Tenantids:       tenantIds,
 				Eventlimit:      batchSizeLimit,
-				Mininsertedat:   minInsertedAt,
+				Mininsertedat:   prunableInsertedAtBounds.Min,
+				Maxinsertedat:   prunableInsertedAtBounds.Max,
 			})
 
 			if err != nil {
@@ -2260,14 +2272,14 @@ func (r *OLAPRepositoryImpl) UpdateTaskStatuses(ctx context.Context, tenantIds [
 	return isSaturated, rows, nil
 }
 
-func compareStatuses(status1, status2 sqlcv1.V1ReadableStatusOlap) bool {
-	ordering := map[sqlcv1.V1ReadableStatusOlap]int{
-		sqlcv1.V1ReadableStatusOlapQUEUED:    1,
-		sqlcv1.V1ReadableStatusOlapRUNNING:   2,
-		sqlcv1.V1ReadableStatusOlapEVICTED:   3,
-		sqlcv1.V1ReadableStatusOlapCANCELLED: 4,
-		sqlcv1.V1ReadableStatusOlapFAILED:    5,
-		sqlcv1.V1ReadableStatusOlapCOMPLETED: 6,
+func compareStatuses(status1, status2 enums.V1ReadableStatusOlap) bool {
+	ordering := map[enums.V1ReadableStatusOlap]int{
+		enums.V1ReadableStatusOlapQUEUED:    1,
+		enums.V1ReadableStatusOlapRUNNING:   2,
+		enums.V1ReadableStatusOlapEVICTED:   3,
+		enums.V1ReadableStatusOlapCANCELLED: 4,
+		enums.V1ReadableStatusOlapFAILED:    5,
+		enums.V1ReadableStatusOlapCOMPLETED: 6,
 	}
 
 	left, leftOk := ordering[status1]
@@ -2314,21 +2326,24 @@ func (r *OLAPRepositoryImpl) UpdateDAGStatuses(ctx context.Context, tenantIds []
 
 			defer rollback()
 
-			minInsertedAt, err := r.queries.FindMinInsertedAtForDAGStatusUpdates(ctx, tx, sqlcv1.FindMinInsertedAtForDAGStatusUpdatesParams{
+			insertedAtBounds, err := r.queries.FindInsertedAtBoundsForDAGStatusUpdates(ctx, tx, sqlcv1.FindInsertedAtBoundsForDAGStatusUpdatesParams{
 				Partitionnumber: int32(partitionNumber), // nolint: gosec
 				Tenantids:       tenantIds,
 				Eventlimit:      batchSizeLimit,
 			})
 
 			if err != nil {
-				return fmt.Errorf("failed to find min inserted at for DAG status updates: %w", err)
+				return fmt.Errorf("failed to find inserted at bounds for DAG status updates: %w", err)
 			}
+
+			prunableInsertedAtBounds := prunableTimeBounds(insertedAtBounds.MinInsertedAt, insertedAtBounds.MaxInsertedAt)
 
 			statusUpdateRes, err := r.queries.UpdateDAGStatuses(ctx, tx, sqlcv1.UpdateDAGStatusesParams{
 				Partitionnumber: int32(partitionNumber), // nolint: gosec
 				Tenantids:       tenantIds,
 				Eventlimit:      batchSizeLimit,
-				Mininsertedat:   minInsertedAt,
+				Mininsertedat:   prunableInsertedAtBounds.Min,
+				Maxinsertedat:   prunableInsertedAtBounds.Max,
 			})
 
 			if err != nil {
@@ -2410,12 +2425,18 @@ func (r *OLAPRepositoryImpl) writeTaskBatch(ctx context.Context, tenantId uuid.U
 
 	params := sqlcv1.CreateTasksOLAPParams{}
 	inputCopiesToStore := make([]StoreOLAPPayloadOpts, 0)
-	minInsertedAt := pgtype.Timestamptz{}
 
 	var initiallyWrittenAsTerminalRows []UpdateTaskStatusRow
+	cutoff := r.oldestRetainedPartitionStart()
+	skipped := 0
 
 	for _, task := range tasks {
 		if _, notAcquired := workflowRunIdsOfLocksNotAcquired[task.WorkflowRunID]; notAcquired {
+			continue
+		}
+
+		if task.InsertedAt.Time.Before(cutoff) || (task.DagID.Valid && task.DagInsertedAt.Time.Before(cutoff)) {
+			skipped++
 			continue
 		}
 
@@ -2447,7 +2468,7 @@ func (r *OLAPRepositoryImpl) writeTaskBatch(ctx context.Context, tenantId uuid.U
 		params.Daginsertedats = append(params.Daginsertedats, task.DagInsertedAt)
 		params.Parenttaskexternalids = append(params.Parenttaskexternalids, task.ParentTaskExternalID)
 		params.Workflowrunids = append(params.Workflowrunids, task.WorkflowRunID)
-		params.Isdurables = append(params.Isdurables, task.IsDurable.Bool)
+		params.Isdurables = append(params.Isdurables, task.IsDurable)
 		params.IdempotencyKeys = append(params.IdempotencyKeys, task.IdempotencyKey)
 		params.PayloadReferenceIds = append(params.PayloadReferenceIds, task.PayloadReferenceID)
 
@@ -2458,7 +2479,7 @@ func (r *OLAPRepositoryImpl) writeTaskBatch(ctx context.Context, tenantId uuid.U
 		// status event becomes a same-priority no-op against it, so nothing downstream would
 		// otherwise report it. Record it like any reconciled status change; it flows into
 		// notifications and the DAG rollup below.
-		if initialStatus != sqlcv1.V1ReadableStatusOlapQUEUED {
+		if initialStatus != enums.V1ReadableStatusOlapQUEUED {
 			initiallyWrittenAsTerminalRows = append(initiallyWrittenAsTerminalRows, UpdateTaskStatusRow{
 				TenantId:       task.TenantID,
 				TaskId:         task.ID,
@@ -2471,10 +2492,10 @@ func (r *OLAPRepositoryImpl) writeTaskBatch(ctx context.Context, tenantId uuid.U
 				DagInsertedAt:  task.DagInsertedAt,
 			})
 		}
+	}
 
-		if !minInsertedAt.Valid || task.InsertedAt.Time.Before(minInsertedAt.Time) {
-			minInsertedAt = task.InsertedAt
-		}
+	if skipped > 0 {
+		r.l.Warn().Ctx(ctx).Str("tenant_id", tenantId.String()).Int("skipped", skipped).Msg("skipping olap tasks whose partitions are no longer retained")
 	}
 
 	if len(params.Ids) == 0 {
@@ -2490,10 +2511,13 @@ func (r *OLAPRepositoryImpl) writeTaskBatch(ctx context.Context, tenantId uuid.U
 		return nil, nil, err
 	}
 
+	taskInsertedAtBounds := sqlchelpers.PartitionPruningTimeBounds(params.Insertedats)
+
 	reconciledTasks, err := r.queries.ReconcileTaskStatusesFromEvents(ctx, tx, sqlcv1.ReconcileTaskStatusesFromEventsParams{
 		Taskids:         params.Ids,
 		Taskinsertedats: params.Insertedats,
-		Mininsertedat:   minInsertedAt,
+		Mininsertedat:   taskInsertedAtBounds.Min,
+		Maxinsertedat:   taskInsertedAtBounds.Max,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to reconcile task statuses from events: %w", err)
@@ -2580,9 +2604,16 @@ func (r *OLAPRepositoryImpl) writeDAGBatch(ctx context.Context, tenantId uuid.UU
 	params := sqlcv1.CreateDAGsOLAPOverwriteParams{}
 	inputCopiesToStore := make([]StoreOLAPPayloadOpts, 0)
 	selfMappingParams := sqlcv1.CreateDagToTaskOLAPSelfMappingsParams{}
+	cutoff := r.oldestRetainedPartitionStart()
+	skipped := 0
 
 	for _, dag := range dags {
 		if _, notAcquired := workflowRunIdsOfLocksNotAcquired[dag.ExternalID]; notAcquired {
+			continue
+		}
+
+		if dag.InsertedAt.Time.Before(cutoff) {
+			skipped++
 			continue
 		}
 
@@ -2614,6 +2645,10 @@ func (r *OLAPRepositoryImpl) writeDAGBatch(ctx context.Context, tenantId uuid.UU
 		params.PayloadReferenceIds = append(params.PayloadReferenceIds, dag.PayloadReferenceID)
 	}
 
+	if skipped > 0 {
+		r.l.Warn().Ctx(ctx).Str("tenant_id", tenantId.String()).Int("skipped", skipped).Msg("skipping olap dags whose partitions are no longer retained")
+	}
+
 	if len(params.Ids) == 0 {
 		return workflowRunIdsOfLocksNotAcquired, nil
 	}
@@ -2633,7 +2668,14 @@ func (r *OLAPRepositoryImpl) writeDAGBatch(ctx context.Context, tenantId uuid.UU
 			return nil, err
 		}
 
-		err = r.queries.ReconcileOperatorDAGStatusesOnCreate(ctx, tx, sqlcv1.ReconcileOperatorDAGStatusesOnCreateParams(selfMappingParams))
+		dagInsertedAtBounds := sqlchelpers.PartitionPruningTimeBounds(selfMappingParams.Daginsertedats)
+
+		err = r.queries.ReconcileOperatorDAGStatusesOnCreate(ctx, tx, sqlcv1.ReconcileOperatorDAGStatusesOnCreateParams{
+			Dagids:           selfMappingParams.Dagids,
+			Daginsertedats:   selfMappingParams.Daginsertedats,
+			Mindaginsertedat: dagInsertedAtBounds.Min,
+			Maxdaginsertedat: dagInsertedAtBounds.Max,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -2660,7 +2702,7 @@ func (r *OLAPRepositoryImpl) CreateDAGs(ctx context.Context, tenantId uuid.UUID,
 
 type OrchestratorDAGStatusUpdateOpt struct {
 	DagInsertedAt      pgtype.Timestamptz
-	ReadableStatus     sqlcv1.V1ReadableStatusOlap
+	ReadableStatus     enums.V1ReadableStatusOlap
 	ExternalId         uuid.UUID
 	DisplayName        string
 	WorkflowId         uuid.UUID
@@ -3279,14 +3321,18 @@ func (r *OLAPRepositoryImpl) GetDAGDurations(ctx context.Context, tenantId uuid.
 	return enumerables.KeyBy(rows, func(row *sqlcv1.GetDagDurationsRow) string { return row.ExternalID.String() }), nil
 }
 
-func (r *OLAPRepositoryImpl) GetTaskDurationsByTaskIds(ctx context.Context, tenantId uuid.UUID, taskIds []int64, taskInsertedAts []pgtype.Timestamptz, readableStatuses []sqlcv1.V1ReadableStatusOlap) (map[int64]*sqlcv1.GetTaskDurationsByTaskIdsRow, error) {
+func (r *OLAPRepositoryImpl) GetTaskDurationsByTaskIds(ctx context.Context, tenantId uuid.UUID, taskIds []int64, taskInsertedAts []pgtype.Timestamptz, readableStatuses []enums.V1ReadableStatusOlap) (map[int64]*sqlcv1.GetTaskDurationsByTaskIdsRow, error) {
 	readDB := r.readPool.ForTenant(tenantId)
 
+	taskInsertedAtBounds := sqlchelpers.PartitionPruningTimeBounds(taskInsertedAts)
+
 	rows, err := r.queries.GetTaskDurationsByTaskIds(ctx, readDB, sqlcv1.GetTaskDurationsByTaskIdsParams{
-		Taskids:          taskIds,
-		Taskinsertedats:  taskInsertedAts,
-		Tenantid:         tenantId,
-		Readablestatuses: readableStatuses,
+		Taskids:           taskIds,
+		Taskinsertedats:   taskInsertedAts,
+		Mintaskinsertedat: taskInsertedAtBounds.Min,
+		Maxtaskinsertedat: taskInsertedAtBounds.Max,
+		Tenantid:          tenantId,
+		Readablestatuses:  readableStatuses,
 	})
 	if err != nil {
 		return nil, err
@@ -3868,11 +3914,15 @@ func (r *OLAPRepositoryImpl) populateTaskRunData(ctx context.Context, tx sqlcv1.
 		taskInsertedAts = append(taskInsertedAts, sqlchelpers.TimestamptzFromUnixMicros(idInsertedAt.InsertedAtUnixMicros))
 	}
 
+	taskInsertedAtBounds := sqlchelpers.PartitionPruningTimeBounds(taskInsertedAts)
+
 	taskData, err := r.queries.PopulateTaskRunData(ctx, tx, sqlcv1.PopulateTaskRunDataParams{
-		Taskids:         taskIds,
-		Taskinsertedats: taskInsertedAts,
-		Tenantid:        tenantId,
-		Includepayloads: includePayloads,
+		Taskids:           taskIds,
+		Taskinsertedats:   taskInsertedAts,
+		Mintaskinsertedat: taskInsertedAtBounds.Min,
+		Maxtaskinsertedat: taskInsertedAtBounds.Max,
+		Tenantid:          tenantId,
+		Includepayloads:   includePayloads,
 	})
 
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -3903,7 +3953,7 @@ func (r *OLAPRepositoryImpl) CountOLAPTempTableSizeForTaskStatusUpdates(ctx cont
 	return r.queries.CountOLAPTempTableSizeForTaskStatusUpdates(ctx, r.readPool.ForShared())
 }
 
-func (r *OLAPRepositoryImpl) ListYesterdayRunCountsByStatus(ctx context.Context) (map[sqlcv1.V1ReadableStatusOlap]int64, error) {
+func (r *OLAPRepositoryImpl) ListYesterdayRunCountsByStatus(ctx context.Context) (map[enums.V1ReadableStatusOlap]int64, error) {
 	rows, err := r.queries.ListYesterdayRunCountsByStatus(ctx, r.readPool.ForShared())
 
 	if err != nil {
@@ -3912,7 +3962,7 @@ func (r *OLAPRepositoryImpl) ListYesterdayRunCountsByStatus(ctx context.Context)
 
 	return enumerables.ToMap(
 		rows,
-		func(row *sqlcv1.ListYesterdayRunCountsByStatusRow) sqlcv1.V1ReadableStatusOlap {
+		func(row *sqlcv1.ListYesterdayRunCountsByStatusRow) enums.V1ReadableStatusOlap {
 			return row.ReadableStatus
 		},
 		func(row *sqlcv1.ListYesterdayRunCountsByStatusRow) int64 { return row.Count },
@@ -3965,9 +4015,9 @@ type OtelSpanRow struct {
 	StartTime          pgtype.Timestamptz
 	SpanName           string
 	TraceID            string
-	SpanKind           sqlcv1.V1OtelSpanKind
+	SpanKind           enums.V1OtelSpanKind
 	ServiceName        string
-	StatusCode         sqlcv1.V1OtelStatusCode
+	StatusCode         enums.V1OtelStatusCode
 	SpanID             string
 	ParentSpanID       pgtype.Text
 	StatusMessage      pgtype.Text
@@ -4255,32 +4305,43 @@ func extractServiceName(resourceAttrsJSON json.RawMessage) string {
 	return "unknown"
 }
 
-func protoSpanKindToDB(kind tracev1.Span_SpanKind) sqlcv1.V1OtelSpanKind {
+func protoSpanKindToDB(kind tracev1.Span_SpanKind) enums.V1OtelSpanKind {
 	//exhaustive:ignore
 	switch kind {
 	case tracev1.Span_SPAN_KIND_INTERNAL:
-		return sqlcv1.V1OtelSpanKindINTERNAL
+		return enums.V1OtelSpanKindINTERNAL
 	case tracev1.Span_SPAN_KIND_SERVER:
-		return sqlcv1.V1OtelSpanKindSERVER
+		return enums.V1OtelSpanKindSERVER
 	case tracev1.Span_SPAN_KIND_CLIENT:
-		return sqlcv1.V1OtelSpanKindCLIENT
+		return enums.V1OtelSpanKindCLIENT
 	case tracev1.Span_SPAN_KIND_PRODUCER:
-		return sqlcv1.V1OtelSpanKindPRODUCER
+		return enums.V1OtelSpanKindPRODUCER
 	case tracev1.Span_SPAN_KIND_CONSUMER:
-		return sqlcv1.V1OtelSpanKindCONSUMER
+		return enums.V1OtelSpanKindCONSUMER
 	default:
-		return sqlcv1.V1OtelSpanKindUNSPECIFIED
+		return enums.V1OtelSpanKindUNSPECIFIED
 	}
 }
 
-func protoStatusCodeToDB(code tracev1.Status_StatusCode) sqlcv1.V1OtelStatusCode {
+func protoStatusCodeToDB(code tracev1.Status_StatusCode) enums.V1OtelStatusCode {
 	//exhaustive:ignore
 	switch code {
 	case tracev1.Status_STATUS_CODE_OK:
-		return sqlcv1.V1OtelStatusCodeOK
+		return enums.V1OtelStatusCodeOK
 	case tracev1.Status_STATUS_CODE_ERROR:
-		return sqlcv1.V1OtelStatusCodeERROR
+		return enums.V1OtelStatusCodeERROR
 	default:
-		return sqlcv1.V1OtelStatusCodeUNSET
+		return enums.V1OtelStatusCodeUNSET
 	}
+}
+
+func prunableTimeBounds(minInsertedAt, maxInsertedAt pgtype.Timestamptz) sqlchelpers.TimeBounds {
+	if !minInsertedAt.Valid || !maxInsertedAt.Valid {
+		return sqlchelpers.TimeBounds{
+			Min: pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true},
+			Max: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true},
+		}
+	}
+
+	return sqlchelpers.TimeBounds{Min: minInsertedAt, Max: maxInsertedAt}
 }

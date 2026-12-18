@@ -46,8 +46,14 @@ const serverlessRestartBackoffMax = 30 * time.Second
 // The core runs on its own context rather than the engine's so that shutdown is ordered by
 // the cleanup chain, not by the engine context's cancellation.
 func startServerlessOperator(sc *server.ServerConfig, d *dispatcher.DispatcherImpl, host operator.Host) (stop func() error, err error) {
+	stopSandbox, err := startSandboxOperator(sc, d, host)
+
+	if err != nil {
+		return nil, err
+	}
+
 	if !sc.Runtime.ServerlessOperatorEnabled {
-		return func() error { return nil }, nil
+		return stopSandbox, nil
 	}
 
 	if err := serverlessoperator.CheckRuntimeSupport(); err != nil {
@@ -94,7 +100,7 @@ func startServerlessOperator(sc *server.ServerConfig, d *dispatcher.DispatcherIm
 		// the engine still needs.
 		sender.CloseIdleConnections()
 
-		return err
+		return errors.Join(err, stopSandbox())
 	}, nil
 }
 

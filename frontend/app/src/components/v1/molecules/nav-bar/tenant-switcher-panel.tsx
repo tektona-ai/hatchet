@@ -20,7 +20,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/v1/ui/dropdown-menu';
 import { Spinner } from '@/components/v1/ui/loading';
-import { Tenant } from '@/lib/api';
+import type { Tenant } from '@/lib/api';
 import { formatShardDeploymentKey } from '@/lib/shard-deployment-key';
 import { cn } from '@/lib/utils';
 import {
@@ -36,10 +36,13 @@ import {
 } from '@heroicons/react/24/outline';
 import { detectPlatform, formatForDisplay } from '@tanstack/react-hotkeys';
 import React, { useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 
 // Orgs with more tenants than this show only the first ones plus "Show more",
 // and start collapsed unless they hold the current tenant.
 const ORG_VISIBLE_TENANTS = 6;
+
+const MAX_EXPANDED_ORGANIZATIONS = 5;
 
 const isMac = detectPlatform() === 'mac';
 
@@ -55,7 +58,7 @@ export type SwitcherFooterAction = {
   label: string;
   icon: React.ReactNode;
   onSelect: () => void;
-  dataCy?: string;
+  testId?: string;
 };
 
 interface TenantSwitcherPanelProps {
@@ -86,6 +89,7 @@ type Section = {
   isOpen: boolean;
   rows: Tenant[];
   hiddenCount: number;
+  firstHidden?: Tenant;
 };
 
 const tenantKey = (tenantId: string, organizationId?: string) =>
@@ -116,8 +120,8 @@ function Highlighted({ text, words }: { text: string; words: string[] }) {
   const parts: React.ReactNode[] = [];
   let cursor = 0;
   ranges.forEach((range) => {
-    parts.push(text.slice(cursor, range.start));
     parts.push(
+      text.slice(cursor, range.start),
       <mark
         key={range.start}
         className="rounded-sm bg-yellow-200 text-inherit dark:bg-yellow-500/40"
@@ -156,18 +160,19 @@ export function TenantSwitcherPanel({
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
   const [activeKey, setActiveKey] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<Set<string>>(
-    () =>
-      new Set(
-        (organizations ?? [])
-          .filter(
-            (org) =>
-              org.id === currentOrganizationId ||
-              org.tenants.length <= ORG_VISIBLE_TENANTS,
-          )
-          .map((org) => org.id),
-      ),
-  );
+  const [expanded, setExpanded] = useState<Set<string>>(() => {
+    const orgs = organizations ?? [];
+    const collapseOthers = orgs.length > MAX_EXPANDED_ORGANIZATIONS;
+    return new Set(
+      orgs
+        .filter(
+          (org) =>
+            org.id === currentOrganizationId ||
+            (!collapseOthers && org.tenants.length <= ORG_VISIBLE_TENANTS),
+        )
+        .map((org) => org.id),
+    );
+  });
   const [showAll, setShowAll] = useState<Set<string>>(() => new Set());
 
   const words = useMemo(() => parseSearchQuery(query), [query]);
@@ -221,6 +226,7 @@ export function TenantSwitcherPanel({
       }
 
       let hiddenCount = 0;
+      let firstHidden: Tenant | undefined;
       if (
         !isSearching &&
         !showAll.has(org.id) &&
@@ -234,6 +240,7 @@ export function TenantSwitcherPanel({
           visible = [...visible.slice(0, ORG_VISIBLE_TENANTS - 1), current];
         }
         hiddenCount = rows.length - visible.length;
+        firstHidden = rows.find((tenant) => !visible.includes(tenant));
         rows = visible;
       }
 
@@ -243,6 +250,7 @@ export function TenantSwitcherPanel({
           isOpen: isSearching || expanded.has(org.id),
           rows,
           hiddenCount,
+          firstHidden,
         },
       ];
     });
@@ -397,7 +405,7 @@ export function TenantSwitcherPanel({
         value={key}
         onSelect={() => onSelectTenant(tenant)}
         aria-current={isCurrent ? 'true' : undefined}
-        data-cy={`tenant-switcher-${isRecent ? 'recent' : 'item'}-${tenant.slug}`}
+        data-testid={`tenant-switcher-${isRecent ? 'recent' : 'item'}-${tenant.slug}`}
         className={cn(
           'group cursor-pointer gap-2',
           organization && !isRecent && 'pl-9',
@@ -495,7 +503,22 @@ export function TenantSwitcherPanel({
         {section.isOpen && section.hiddenCount > 0 && (
           <CommandItem
             value={moreKey(org.id)}
-            onSelect={() => setShowAll((prev) => new Set(prev).add(org.id))}
+            onSelect={() => {
+              // cmdk jumps to the first item if the selected row unmounts, so
+              // deselect "Show more" before it goes away.
+              const lastVisible = section.rows.at(-1);
+              if (lastVisible) {
+                flushSync(() =>
+                  setActiveKey(tenantKey(lastVisible.metadata.id, org.id)),
+                );
+              }
+              setShowAll((prev) => new Set(prev).add(org.id));
+              if (section.firstHidden) {
+                setActiveKey(
+                  tenantKey(section.firstHidden.metadata.id, org.id),
+                );
+              }
+            }}
             className="cursor-pointer pl-16 text-xs text-muted-foreground"
           >
             Show {section.hiddenCount} more
@@ -557,7 +580,7 @@ export function TenantSwitcherPanel({
       </div>
 
       <CommandList
-        data-cy="tenant-switcher-list"
+        data-testid="tenant-switcher-list"
         className="max-h-none min-h-0 flex-1"
       >
         {isLoading && (
@@ -648,7 +671,7 @@ export function TenantSwitcherPanel({
               key={action.id}
               value={actionKey(action.id)}
               onSelect={action.onSelect}
-              data-cy={action.dataCy}
+              data-testid={action.testId}
               className="cursor-pointer gap-2"
             >
               {action.icon}

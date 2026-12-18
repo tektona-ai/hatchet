@@ -23,7 +23,10 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/rpcstream"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
+	pkgauthz "github.com/hatchet-dev/hatchet/pkg/auth/authz"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -627,6 +630,33 @@ func (s *DispatcherImpl) SubscribeToWorkflowRuns(ctx context.Context, connectStr
 	return s.subscribeToWorkflowRunsV1(ctx, connectStream.Receive, stream)
 }
 
+// mayReadRun is true for every principal but a run token, and for a run token only when the run
+// carries its auth context, whether it is a single task or a DAG. A run that does not exist yet passes, since the rows land after the
+// trigger returns and the client subscribes in between, so sendEvent checks again before sending.
+func (s *DispatcherImpl) mayReadRun(ctx context.Context, tenantId, workflowRunId uuid.UUID) bool {
+	principal, ok := pkgauthz.PrincipalFrom(ctx).(pkgauthz.TokenPrincipal)
+
+	if !ok || principal.Kind != pkgauthz.RunToken {
+		return true
+	}
+
+	if runtoken.CheckOwningRun(ctx, s.repov1, principal) != nil {
+		return false
+	}
+
+	tasks, err := s.repov1.Tasks().FlattenExternalIds(ctx, tenantId, []uuid.UUID{workflowRunId})
+
+	if err != nil {
+		return false
+	}
+
+	if len(tasks) == 0 {
+		return true
+	}
+
+	return principal.MayReadRun(tasks[0].AuthContext)
+}
+
 func waitFor(wg *sync.WaitGroup, timeout time.Duration, l *zerolog.Logger) {
 	done := make(chan struct{})
 
@@ -1191,7 +1221,7 @@ func (s *DispatcherImpl) subscribeToWorkflowRunsV1(
 		}
 
 		// only send if it has not been concurrently sent by another process
-		shouldSend := acks.hasWorkflowRun(workflowRunId)
+		shouldSend := acks.hasWorkflowRun(workflowRunId) && s.mayReadRun(ctx, tenantId, workflowRunId)
 
 		if shouldSend {
 			err := sender.Send(e)
@@ -1315,6 +1345,11 @@ func (s *DispatcherImpl) subscribeToWorkflowRunsV1(
 
 			if err != nil {
 				s.l.Warn().Ctx(ctx).Err(err).Msg("invalid workflow run id")
+				continue
+			}
+
+			if !s.mayReadRun(ctx, tenantId, workflowRunId) {
+				s.l.Warn().Ctx(ctx).Msgf("run token may not subscribe to run %s", workflowRunId)
 				continue
 			}
 
@@ -1457,7 +1492,7 @@ func (s *DispatcherImpl) sendStepActionEventV1(ctx context.Context, request *con
 	task, err := s.repov1.Tasks().GetTaskByExternalId(ctx, tenant.ID, taskExternalId, skipCache)
 
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid task external run id %s: %v", request.TaskRunExternalId, err))
+		return nil, fmt.Errorf("failed to get task %s: %w", request.TaskRunExternalId, err)
 	}
 
 	retryCount := task.RetryCount
@@ -1483,7 +1518,7 @@ func (s *DispatcherImpl) sendStepActionEventV1(ctx context.Context, request *con
 
 	var durableInvCount int32
 
-	if task.IsDurable.Bool {
+	if task.IsDurable {
 		invocationCounts, err := s.repov1.DurableEvents().GetDurableTaskInvocationCounts(ctx, tenant.ID, []v1.IdInsertedAt{
 			{ID: task.ID, InsertedAtUnixMicros: task.InsertedAt.Time.UnixMicro()},
 		})
@@ -1719,7 +1754,7 @@ func (d *DispatcherImpl) CancelTaskWithReason(ctx context.Context, tenantId uuid
 
 	task, err := d.repov1.Tasks().GetTaskByExternalId(ctx, tenantId, taskExternalId, false)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("could not get task %s: %v", request.TaskRunExternalId, err))
+		return nil, fmt.Errorf("could not get task %s: %w", request.TaskRunExternalId, err)
 	}
 
 	retryCount := task.RetryCount
@@ -1734,7 +1769,7 @@ func (d *DispatcherImpl) CancelTaskWithReason(ctx context.Context, tenantId uuid
 		task.ExternalID,
 		task.WorkflowRunID,
 		retryCount,
-		sqlcv1.V1EventTypeOlapCANCELLED,
+		enums.V1EventTypeOlapCANCELLED,
 		request.EventPayload,
 		false,
 	)
@@ -1819,7 +1854,7 @@ func (s *DispatcherImpl) handleBatchTaskStarted(
 	idInsertedAts := make([]v1.IdInsertedAt, 0, len(tasks))
 
 	for _, task := range tasks {
-		if !task.IsDurable.Valid || !task.IsDurable.Bool {
+		if !task.IsDurable {
 			continue
 		}
 
@@ -1873,7 +1908,7 @@ func (s *DispatcherImpl) handleBatchTaskStarted(
 			RetryCount:             retryCount,
 			DurableInvocationCount: durableInvocationCount,
 			WorkerId:               workerId,
-			EventType:              sqlcv1.V1EventTypeOlapSTARTED,
+			EventType:              enums.V1EventTypeOlapSTARTED,
 			EventTimestamp:         request.EventTimestamp.AsTime(),
 			EventPayload:           item.EventPayload,
 		})
@@ -1938,7 +1973,7 @@ func (s *DispatcherImpl) handleBatchTaskCompleted(
 	idInsertedAts := make([]v1.IdInsertedAt, 0, len(tasks))
 
 	for _, task := range tasks {
-		if !task.IsDurable.Valid || !task.IsDurable.Bool {
+		if !task.IsDurable {
 			continue
 		}
 
@@ -1977,13 +2012,13 @@ func (s *DispatcherImpl) handleBatchTaskCompleted(
 		}
 
 		eventPayload := item.EventPayload
-		olapEventType := sqlcv1.V1EventTypeOlapFINISHED
+		olapEventType := enums.V1EventTypeOlapFINISHED
 
 		var outputPayloadReferenceId *uuid.UUID
 
 		if validationErr := v1.ValidateJSONB([]byte(eventPayload), "taskOutput"); validationErr != nil {
 			eventPayload = validationErr.Error()
-			olapEventType = sqlcv1.V1EventTypeOlapFAILED
+			olapEventType = enums.V1EventTypeOlapFAILED
 
 			failedPayloads = append(failedPayloads, tasktypes.FailedTaskPayload{
 				TaskId:        task.ID,
@@ -2300,7 +2335,7 @@ func (d *DispatcherImpl) flushRefreshTimeout(ctx context.Context, key refreshTim
 				RetryCount:     taskRuntime.RetryCount,
 				WorkerId:       taskRuntime.WorkerID,
 				EventTimestamp: time.Now(),
-				EventType:      sqlcv1.V1EventTypeOlapTIMEOUTREFRESHED,
+				EventType:      enums.V1EventTypeOlapTIMEOUTREFRESHED,
 				EventMessage:   fmt.Sprintf("Timeout refreshed by %s", sum.String()),
 			},
 		)
@@ -2345,7 +2380,7 @@ func (d *DispatcherImpl) releaseSlot(ctx context.Context, tenant *sqlcv1.Tenant,
 			RetryCount:     releasedSlot.RetryCount,
 			WorkerId:       workerId,
 			EventTimestamp: time.Now(),
-			EventType:      sqlcv1.V1EventTypeOlapSLOTRELEASED,
+			EventType:      enums.V1EventTypeOlapSLOTRELEASED,
 		},
 	)
 

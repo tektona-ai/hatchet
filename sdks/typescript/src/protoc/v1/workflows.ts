@@ -359,6 +359,8 @@ export interface CreateWorkflowVersionRequest {
   inputJsonSchema?: Uint8Array | undefined;
   /** (optional) idempotency configuration for the workflow */
   idempotency?: IdempotencyConfig | undefined;
+  /** (optional) only runs with an engine-attached auth context may trigger this workflow */
+  requiresAuth: boolean;
 }
 
 export interface IdempotencyConfig {
@@ -464,6 +466,8 @@ export interface CreateTaskOpts {
   slotRequests: { [key: string]: number };
   /** (optional) batch execution configuration */
   batch?: TaskBatchConfig | undefined;
+  /** (optional) the max number of times the task can be reassigned before failing */
+  maxReassignmentsAllowed?: number | undefined;
 }
 
 export interface CreateTaskOpts_WorkerLabelsEntry {
@@ -1549,6 +1553,7 @@ function createBaseCreateWorkflowVersionRequest(): CreateWorkflowVersionRequest 
     defaultFilters: [],
     inputJsonSchema: undefined,
     idempotency: undefined,
+    requiresAuth: false,
   };
 }
 
@@ -1601,6 +1606,9 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
     }
     if (message.idempotency !== undefined) {
       IdempotencyConfig.encode(message.idempotency, writer.uint32(122).fork()).join();
+    }
+    if (message.requiresAuth !== false) {
+      writer.uint32(128).bool(message.requiresAuth);
     }
     return writer;
   },
@@ -1732,6 +1740,14 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
           message.idempotency = IdempotencyConfig.decode(reader, reader.uint32());
           continue;
         }
+        case 16: {
+          if (tag !== 128) {
+            break;
+          }
+
+          message.requiresAuth = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1794,6 +1810,11 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
       idempotency: isSet(object.idempotency)
         ? IdempotencyConfig.fromJSON(object.idempotency)
         : undefined,
+      requiresAuth: isSet(object.requiresAuth)
+        ? globalThis.Boolean(object.requiresAuth)
+        : isSet(object.requires_auth)
+          ? globalThis.Boolean(object.requires_auth)
+          : false,
     };
   },
 
@@ -1844,6 +1865,9 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
     if (message.idempotency !== undefined) {
       obj.idempotency = IdempotencyConfig.toJSON(message.idempotency);
     }
+    if (message.requiresAuth !== false) {
+      obj.requiresAuth = message.requiresAuth;
+    }
     return obj;
   },
 
@@ -1876,6 +1900,7 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
       object.idempotency !== undefined && object.idempotency !== null
         ? IdempotencyConfig.fromPartial(object.idempotency)
         : undefined;
+    message.requiresAuth = object.requiresAuth ?? false;
     return message;
   },
 };
@@ -2583,6 +2608,7 @@ function createBaseCreateTaskOpts(): CreateTaskOpts {
     isDurable: false,
     slotRequests: {},
     batch: undefined,
+    maxReassignmentsAllowed: undefined,
   };
 }
 
@@ -2643,6 +2669,9 @@ export const CreateTaskOpts: MessageFns<CreateTaskOpts> = {
     });
     if (message.batch !== undefined) {
       TaskBatchConfig.encode(message.batch, writer.uint32(130).fork()).join();
+    }
+    if (message.maxReassignmentsAllowed !== undefined) {
+      writer.uint32(136).int32(message.maxReassignmentsAllowed);
     }
     return writer;
   },
@@ -2788,6 +2817,14 @@ export const CreateTaskOpts: MessageFns<CreateTaskOpts> = {
           message.batch = TaskBatchConfig.decode(reader, reader.uint32());
           continue;
         }
+        case 17: {
+          if (tag !== 136) {
+            break;
+          }
+
+          message.maxReassignmentsAllowed = reader.int32();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -2875,6 +2912,11 @@ export const CreateTaskOpts: MessageFns<CreateTaskOpts> = {
             )
           : {},
       batch: isSet(object.batch) ? TaskBatchConfig.fromJSON(object.batch) : undefined,
+      maxReassignmentsAllowed: isSet(object.maxReassignmentsAllowed)
+        ? globalThis.Number(object.maxReassignmentsAllowed)
+        : isSet(object.max_reassignments_allowed)
+          ? globalThis.Number(object.max_reassignments_allowed)
+          : undefined,
     };
   },
 
@@ -2943,6 +2985,9 @@ export const CreateTaskOpts: MessageFns<CreateTaskOpts> = {
     if (message.batch !== undefined) {
       obj.batch = TaskBatchConfig.toJSON(message.batch);
     }
+    if (message.maxReassignmentsAllowed !== undefined) {
+      obj.maxReassignmentsAllowed = Math.round(message.maxReassignmentsAllowed);
+    }
     return obj;
   },
 
@@ -2993,6 +3038,7 @@ export const CreateTaskOpts: MessageFns<CreateTaskOpts> = {
       object.batch !== undefined && object.batch !== null
         ? TaskBatchConfig.fromPartial(object.batch)
         : undefined;
+    message.maxReassignmentsAllowed = object.maxReassignmentsAllowed ?? undefined;
     return message;
   },
 };

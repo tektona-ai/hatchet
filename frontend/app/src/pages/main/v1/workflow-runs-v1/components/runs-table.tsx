@@ -2,15 +2,14 @@ import { TabOption } from '../$run/v2components/step-run-detail/step-run-detail'
 import { TriggerWorkflowForm } from '../../workflows/$workflow/components/trigger-workflow-form';
 import { useRunsContext } from '../hooks/runs-provider';
 import { useReplayAsNew } from '../hooks/use-replay-as-new';
-import { AdditionalMetadataProp } from '../hooks/use-runs-table-filters';
+import type { AdditionalMetadataProp } from '../hooks/use-runs-table-filters';
 import { RunsEmptyGraphic } from './runs-empty-graphic';
+import { RunsFilterSidebar } from './runs-filter-sidebar';
 import { RequestTimeoutCloudCTAEmptyState } from './runs-timeout-empty-state';
-import { V1WorkflowRunsMetricsView } from './task-runs-metrics';
+import { RunsMoreMenu } from './task-runs-metrics';
 import { columns, TaskRunColumn } from './v1/task-runs-columns';
-import {
-  DataPoint,
-  ZoomableChart,
-} from '@/components/v1/molecules/charts/zoomable';
+import type { DataPoint } from '@/components/v1/molecules/charts/zoomable';
+import { ZoomableChart } from '@/components/v1/molecules/charts/zoomable';
 import { DataTable } from '@/components/v1/molecules/data-table/data-table.tsx';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
 import { RetentionUpgradeDialog } from '@/components/v1/retention-upgrade-dialog';
@@ -29,9 +28,10 @@ import { useRefetchInterval } from '@/contexts/refetch-interval-context';
 import { useSidePanel } from '@/hooks/use-side-panel';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
 import { queries, V1TaskStatus } from '@/lib/api';
+import type { V1TaskSummary } from '@/lib/api';
 import { withPolling } from '@/lib/api/polling';
 import { docsPages } from '@/lib/generated/docs';
-import { formatRetentionPeriod } from '@/lib/utils/retention';
+import { timeWindowLabel } from '@/lib/utils/retention';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
@@ -86,6 +86,8 @@ const GetWorkflowChart = () => {
       }}
       zoom={zoom}
       showYAxis={false}
+      stacked
+      yScale="sqrt"
       className="h-24 min-h-24"
     />
   );
@@ -102,7 +104,6 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
     tableRows,
     numPages,
     isRunsLoading,
-    isStatusCountsLoading,
     isQueueMetricsLoading,
     isRefetching,
     queueMetrics,
@@ -187,7 +188,9 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
         handleTaskRunIdClick,
         handleAdditionalMetadataOpenChange,
         handleIdempotencyKeyClick,
-        canReplayAsNew ? replayAsNew : undefined,
+        canReplayAsNew
+          ? (run: V1TaskSummary) => void replayAsNew(run)
+          : undefined,
       ),
     [
       tenantId,
@@ -226,36 +229,24 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
     !!filters.apiFilters.runningFilter ||
     filters.isCustomTimeRange ||
     filters.timeWindow !== '1d';
-  const retainedLabel = filters.retentionPeriod
-    ? formatRetentionPeriod(filters.retentionPeriod)
-    : '1 day';
+  const windowLabel = timeWindowLabel(filters.timeWindow);
 
-  const leftActions = [
-    ...(!hideCounts
-      ? [
-          <div key="metrics" className="mr-auto flex justify-start">
-            {isStatusCountsLoading ? (
-              <Skeleton className="h-8 w-[40vw] max-w-[800px]" />
-            ) : (
-              <V1WorkflowRunsMetricsView />
-            )}
-          </div>,
-        ]
-      : []),
-    ...(leftLabel
-      ? [
-          <span
-            key="left-label"
-            className="mr-auto flex justify-start font-medium"
-          >
-            {leftLabel}
-          </span>,
-        ]
-      : []),
-  ];
+  const endActions =
+    !hideCounts && !hideMetrics ? [<RunsMoreMenu key="more" />] : [];
 
-  return (
-    <div className="flex h-full flex-col gap-y-2 overflow-hidden">
+  const leftActions = leftLabel
+    ? [
+        <span
+          key="left-label"
+          className="mr-auto flex justify-start font-medium"
+        >
+          {leftLabel}
+        </span>,
+      ]
+    : [];
+
+  const content = (
+    <>
       <Toaster />
 
       <TriggerWorkflowForm
@@ -310,7 +301,7 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
             ) : (
               <EmptyState
                 title="No runs found"
-                description={`No runs in the last ${retainedLabel}.`}
+                description={`No runs in the last ${windowLabel}.`}
                 docPage={docsPages.v1.quickstart}
                 docLabel="Learn about running tasks"
                 buttons={
@@ -333,6 +324,7 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
           data={tableRows}
           filters={toolbarFilters}
           leftActions={leftActions}
+          endActions={endActions}
           columnFilters={filters.columnFilters}
           setColumnFilters={(updaterOrValue) => {
             if (typeof updaterOrValue === 'function') {
@@ -363,7 +355,20 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
             actionModalParams,
           }}
           onResetFilters={filters.resetFilters}
+          filtersInSidebar
+          compact
         />
+      </div>
+    </>
+  );
+
+  return (
+    <div className="h-full @container">
+      <div className="relative flex h-full gap-3">
+        <RunsFilterSidebar />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-y-2 overflow-hidden">
+          {content}
+        </div>
       </div>
     </div>
   );

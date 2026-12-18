@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
@@ -106,10 +107,10 @@ func seedDAGWithFinishedChildren(t *testing.T, ctx context.Context, repo *OLAPRe
 			TenantID:       f.tenantId,
 			TaskID:         child.ID,
 			TaskInsertedAt: f.insertedAt,
-			EventType:      sqlcv1.V1EventTypeOlapFINISHED,
+			EventType:      enums.V1EventTypeOlapFINISHED,
 			WorkflowID:     workflowId,
 			EventTimestamp: pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true},
-			ReadableStatus: sqlcv1.V1ReadableStatusOlapCOMPLETED,
+			ReadableStatus: enums.V1ReadableStatusOlapCOMPLETED,
 			Output:         []byte(`{}`),
 			ExternalID:     uuid.New(),
 		}
@@ -130,6 +131,8 @@ func TestPopulateDAGMetadata_OneRowPerDAGWithLatestChildOutput(t *testing.T) {
 	rows, err := repo.queries.PopulateDAGMetadata(ctx, pool, sqlcv1.PopulateDAGMetadataParams{
 		Ids:             []int64{f.dagId},
 		Insertedats:     []pgtype.Timestamptz{f.insertedAt},
+		Mininsertedat:   f.insertedAt,
+		Maxinsertedat:   f.insertedAt,
 		Tenantid:        f.tenantId,
 		Includepayloads: true,
 	})
@@ -150,6 +153,32 @@ func TestListWorkflowRuns_PayloadCapCountsReturnedRowsNotLimit(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
+}
+
+func TestListFailedWorkflowRunsByFinishedAt_ReturnsRunFailedAfterInsert(t *testing.T) {
+	ctx, pool, repo := setupOLAPRepository(t)
+	f := seedDAGWithFinishedChildren(t, ctx, repo, 1)
+
+	// finished_at is written from the database clock, which can lag the host clock by a millisecond or so under Docker
+	var beforeFailure time.Time
+	require.NoError(t, pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&beforeFailure))
+	_, err := pool.Exec(ctx, `UPDATE v1_dags_olap SET readable_status = 'FAILED' WHERE tenant_id = $1 AND id = $2 AND inserted_at = $3`, f.tenantId, f.dagId, f.insertedAt)
+	require.NoError(t, err)
+
+	var finishedAt pgtype.Timestamptz
+	require.NoError(t, pool.QueryRow(ctx, `SELECT finished_at FROM v1_runs_olap WHERE tenant_id = $1 AND id = $2`, f.tenantId, f.dagId).Scan(&finishedAt))
+	require.True(t, finishedAt.Valid)
+
+	runs, err := repo.ListFailedWorkflowRunsByFinishedAt(ctx, f.tenantId, beforeFailure, time.Now().Add(time.Minute), 10)
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+
+	_, err = pool.Exec(ctx, `UPDATE v1_dags_olap SET latest_retry_count = latest_retry_count + 1 WHERE tenant_id = $1 AND id = $2 AND inserted_at = $3`, f.tenantId, f.dagId, f.insertedAt)
+	require.NoError(t, err)
+
+	var refailedAt pgtype.Timestamptz
+	require.NoError(t, pool.QueryRow(ctx, `SELECT finished_at FROM v1_runs_olap WHERE tenant_id = $1 AND id = $2`, f.tenantId, f.dagId).Scan(&refailedAt))
+	require.True(t, refailedAt.Time.After(finishedAt.Time))
 }
 
 func TestCheckTasksWithPayloads(t *testing.T) {

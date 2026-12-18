@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/cache"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -96,17 +97,11 @@ func (r *tenantAlertingRepository) UpsertTenantAlertingSettings(ctx context.Cont
 		params.MaxFrequency = sqlchelpers.TextFromStr(*opts.MaxFrequency)
 	}
 
-	if opts.EnableExpiringTokenAlerts != nil {
-		params.EnableExpiringTokenAlerts = sqlchelpers.BoolFromBoolean(*opts.EnableExpiringTokenAlerts)
-	}
+	params.EnableExpiringTokenAlerts = opts.EnableExpiringTokenAlerts
 
-	if opts.EnableWorkflowRunFailureAlerts != nil {
-		params.EnableWorkflowRunFailureAlerts = sqlchelpers.BoolFromBoolean(*opts.EnableWorkflowRunFailureAlerts)
-	}
+	params.EnableWorkflowRunFailureAlerts = opts.EnableWorkflowRunFailureAlerts
 
-	if opts.EnableTenantResourceLimitAlerts != nil {
-		params.EnableTenantResourceLimitAlerts = sqlchelpers.BoolFromBoolean(*opts.EnableTenantResourceLimitAlerts)
-	}
+	params.EnableTenantResourceLimitAlerts = opts.EnableTenantResourceLimitAlerts
 
 	return r.queries.UpsertTenantAlertingSettings(
 		ctx,
@@ -288,9 +283,6 @@ func (r *tenantAlertingRepository) GetTenantResourceLimitState(ctx context.Conte
 
 	return r.queries.GetTenantResourceLimit(ctx, db, sqlcv1.GetTenantResourceLimitParams{
 		Tenantid: tenantId,
-		Resource: sqlcv1.NullLimitResource{
-			LimitResource: sqlcv1.LimitResource(resource),
-			Valid:         true,
-		},
+		Resource: new(enums.LimitResource(resource)),
 	})
 }

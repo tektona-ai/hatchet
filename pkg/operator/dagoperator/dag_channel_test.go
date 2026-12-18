@@ -24,7 +24,7 @@ import (
 
 // These tests run the interpreter over the engine's own channel (internal/services/operatorsvc
 // over the dispatcher double), which applies the two rules the raw test channel in dag_test.go
-// does not: an entry completion is held until the ack naming its ref, and one ack-bearing
+// does not: a satisfied entry is held until the ack naming its ref, and one ack-bearing
 // request is in flight at a time.
 
 type nopDagHandler struct{}
@@ -98,14 +98,14 @@ func engineChannel(t *testing.T) (operator.DurableChannel, *operatorsvctest.Dura
 }
 
 // A child the interpreter creates through the direct trigger callback has no trigger_runs ack
-// on the channel. Its completion must still reach the interpreter, even when it arrives before
+// on the channel. Its satisfied entry must still reach the interpreter, even when it arrives before
 // the callback has returned the child's ref.
 func TestDagOverEngineChannelCompletesDirectlyTriggeredChild(t *testing.T) {
 	ch, inv, externalId, workerId := engineChannel(t)
 
 	a := newTestTask("a", "action-a", 0)
 
-	trigger := func(context.Context, string, string, int32, []uuid.UUID, bool, bool, bool) (*operator.DAGStepTriggerResult, error) {
+	trigger := func(context.Context, []stepTriggerRequest) ([]*operator.DAGStepTriggerResult, error) {
 		// the child finishes before the interpreter has its ref
 		inv.Responses <- &v1contracts.DurableTaskResponse{Message: &v1contracts.DurableTaskResponse_EntryCompleted{
 			EntryCompleted: &v1contracts.DurableTaskEventLogEntryCompletedResponse{
@@ -114,7 +114,7 @@ func TestDagOverEngineChannelCompletesDirectlyTriggeredChild(t *testing.T) {
 			},
 		}}
 
-		return &operator.DAGStepTriggerResult{NodeId: 1, BranchId: 1, WorkflowRunExternalId: uuid.New()}, nil
+		return []*operator.DAGStepTriggerResult{{NodeId: 1, BranchId: 1, WorkflowRunExternalId: uuid.New()}}, nil
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -122,7 +122,7 @@ func TestDagOverEngineChannelCompletesDirectlyTriggeredChild(t *testing.T) {
 
 	require.NoError(t, dagDurableTask(ctx, []*task{a}, nil, externalId, workerId, 1, `{}`, ch, nil, trigger))
 	assert.True(t, a.isTriggered)
-	assert.True(t, a.isCompleted, "the child's completion was held for an ack that never comes")
+	assert.True(t, a.isCompleted, "the child's satisfied entry was held for an ack that never comes")
 }
 
 // A task with both a skip and a cancel condition needs two registrations. The channel admits
@@ -202,7 +202,7 @@ func TestDagOverEngineChannelRegistersConditionsOneAtATime(t *testing.T) {
 		return result, nil
 	}
 
-	require.NoError(t, dagDurableTask(ctx, []*task{a}, nil, externalId, workerId, 1, `{}`, ch, nil, trigger))
+	require.NoError(t, dagDurableTask(ctx, []*task{a}, nil, externalId, workerId, 1, `{}`, ch, nil, oneStepAtATime(trigger)))
 	assert.EqualValues(t, 2, registrations.Load(), "both conditions are registered")
 	assert.False(t, overlapping.Load(), "the second registration waits for the first ack")
 	assert.True(t, a.isTriggered)

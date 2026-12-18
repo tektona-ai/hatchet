@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -203,10 +204,10 @@ WHERE
 
 type CountWorkersParams struct {
 	Tenantid           uuid.UUID        `json:"tenantid"`
-	IncludeOperators   pgtype.Bool      `json:"includeOperators"`
+	IncludeOperators   *bool            `json:"includeOperators"`
 	ActionId           pgtype.Text      `json:"actionId"`
 	LastHeartbeatAfter pgtype.Timestamp `json:"lastHeartbeatAfter"`
-	Assignable         pgtype.Bool      `json:"assignable"`
+	Assignable         *bool            `json:"assignable"`
 	Statuses           []string         `json:"statuses"`
 	LabelKeys          []string         `json:"labelKeys"`
 	LabelValues        []string         `json:"labelValues"`
@@ -270,19 +271,19 @@ INSERT INTO "Worker" (
 `
 
 type CreateWorkerParams struct {
-	Tenantid            uuid.UUID      `json:"tenantid"`
-	Name                string         `json:"name"`
-	Dispatcherid        uuid.UUID      `json:"dispatcherid"`
-	Type                NullWorkerType `json:"type"`
-	SdkVersion          pgtype.Text    `json:"sdkVersion"`
-	Language            NullWorkerSDKS `json:"language"`
-	LanguageVersion     pgtype.Text    `json:"languageVersion"`
-	Os                  pgtype.Text    `json:"os"`
-	RuntimeExtra        pgtype.Text    `json:"runtimeExtra"`
-	Actionhash          []byte         `json:"actionhash"`
-	Operatoractioncount int32          `json:"operatoractioncount"`
-	OperatorId          *uuid.UUID     `json:"operatorId"`
-	Isexemptfromlimits  bool           `json:"isexemptfromlimits"`
+	Tenantid            uuid.UUID         `json:"tenantid"`
+	Name                string            `json:"name"`
+	Dispatcherid        uuid.UUID         `json:"dispatcherid"`
+	Type                *enums.WorkerType `json:"type"`
+	SdkVersion          pgtype.Text       `json:"sdkVersion"`
+	Language            NullWorkerSDKS    `json:"language"`
+	LanguageVersion     pgtype.Text       `json:"languageVersion"`
+	Os                  pgtype.Text       `json:"os"`
+	RuntimeExtra        pgtype.Text       `json:"runtimeExtra"`
+	Actionhash          []byte            `json:"actionhash"`
+	Operatoractioncount int32             `json:"operatoractioncount"`
+	OperatorId          *uuid.UUID        `json:"operatorId"`
+	Isexemptfromlimits  bool              `json:"isexemptfromlimits"`
 }
 
 func (q *Queries) CreateWorker(ctx context.Context, db DBTX, arg CreateWorkerParams) (*Worker, error) {
@@ -469,6 +470,11 @@ const getActiveWorkerById = `-- name: GetActiveWorkerById :one
 SELECT
     w.id, w."createdAt", w."updatedAt", w."deletedAt", w."tenantId", w."lastHeartbeatAt", w.name, w."dispatcherId", w."maxRuns", w."isActive", w."lastListenerEstablished", w."lastListenerSessionId", w."isPaused", w.type, w."webhookId", w."operatorId", w.language, w."languageVersion", w.os, w."runtimeExtra", w."sdkVersion", w."durableTaskDispatcherId", w."actionHash", w."operatorActionCount", w."isExemptFromLimits",
     ww."url" AS "webhookUrl",
+    EXISTS (
+        SELECT 1
+        FROM v1_operator op
+        WHERE op.id = w."operatorId" AND op.kind = 'DAG'
+    ) AS "isDagOperatorWorker",
     w."maxRuns" - (
         SELECT COUNT(*)
         FROM v1_task_runtime runtime
@@ -495,9 +501,10 @@ type GetActiveWorkerByIdParams struct {
 }
 
 type GetActiveWorkerByIdRow struct {
-	Worker         Worker      `json:"worker"`
-	WebhookUrl     pgtype.Text `json:"webhookUrl"`
-	RemainingSlots int32       `json:"remainingSlots"`
+	Worker              Worker      `json:"worker"`
+	WebhookUrl          pgtype.Text `json:"webhookUrl"`
+	IsDagOperatorWorker bool        `json:"isDagOperatorWorker"`
+	RemainingSlots      int32       `json:"remainingSlots"`
 }
 
 func (q *Queries) GetActiveWorkerById(ctx context.Context, db DBTX, arg GetActiveWorkerByIdParams) (*GetActiveWorkerByIdRow, error) {
@@ -530,6 +537,7 @@ func (q *Queries) GetActiveWorkerById(ctx context.Context, db DBTX, arg GetActiv
 		&i.Worker.OperatorActionCount,
 		&i.Worker.IsExemptFromLimits,
 		&i.WebhookUrl,
+		&i.IsDagOperatorWorker,
 		&i.RemainingSlots,
 	)
 	return &i, err
@@ -1005,6 +1013,11 @@ WHERE
     AND "lastHeartbeatAt" > NOW() - INTERVAL '5 seconds'
     AND "isActive" = true
     AND "isPaused" = false
+    AND NOT EXISTS (
+        SELECT 1
+        FROM v1_operator op
+        WHERE op.id = "Worker"."operatorId" AND op.kind = 'DAG'
+    )
 GROUP BY "tenantId", "language", "languageVersion", "sdkVersion", "os"
 `
 
@@ -1097,6 +1110,11 @@ WHERE
     AND "lastHeartbeatAt" > NOW() - INTERVAL '5 seconds'
     AND "isActive" = true
     AND "isPaused" = false
+    AND NOT EXISTS (
+        SELECT 1
+        FROM v1_operator op
+        WHERE op.id = "Worker"."operatorId" AND op.kind = 'DAG'
+    )
 GROUP BY "tenantId"
 `
 
@@ -1442,7 +1460,7 @@ func (q *Queries) ListManyWorkerLabels(ctx context.Context, db DBTX, workerids [
 
 const listSemaphoreSlotsWithStateForWorker = `-- name: ListSemaphoreSlotsWithStateForWorker :many
 SELECT
-    task_id, task_inserted_at, runtime.retry_count, worker_id, batch_id, batch_size, batch_index, runtime.batch_key, runtime.tenant_id, timeout_at, evicted_at, assigned_at, acked_at, id, inserted_at, v1_task.tenant_id, queue, action_id, step_id, step_readable_id, workflow_id, workflow_version_id, workflow_run_id, schedule_timeout, step_timeout, priority, sticky, desired_worker_id, external_id, display_name, input, v1_task.retry_count, internal_retry_count, app_retry_count, step_index, additional_metadata, dag_id, dag_inserted_at, parent_task_external_id, parent_task_id, parent_task_inserted_at, child_index, child_key, initial_state, initial_state_reason, concurrency_parent_strategy_ids, concurrency_strategy_ids, concurrency_keys, v1_task.batch_key, retry_backoff_factor, retry_max_backoff, is_durable, desired_worker_label, triggering_event_external_id, triggering_event_key, idempotency_key, is_dag_orchestrator, concurrency_max_runs, payload_reference_id, triggers, dag_parent_task_run_ids, child_task_desired_worker_labels, task_input_payload_version
+    task_id, task_inserted_at, runtime.retry_count, worker_id, batch_id, batch_size, batch_index, runtime.batch_key, runtime.tenant_id, timeout_at, evicted_at, assigned_at, acked_at, id, inserted_at, v1_task.tenant_id, queue, action_id, step_id, step_readable_id, workflow_id, workflow_version_id, workflow_run_id, schedule_timeout, step_timeout, priority, sticky, desired_worker_id, external_id, display_name, input, v1_task.retry_count, internal_retry_count, app_retry_count, step_index, additional_metadata, dag_id, dag_inserted_at, parent_task_external_id, parent_task_id, parent_task_inserted_at, child_index, child_key, initial_state, initial_state_reason, concurrency_parent_strategy_ids, concurrency_strategy_ids, concurrency_keys, v1_task.batch_key, retry_backoff_factor, retry_max_backoff, is_durable, desired_worker_label, triggering_event_external_id, triggering_event_key, idempotency_key, is_dag_orchestrator, concurrency_max_runs, payload_reference_id, triggers, dag_parent_task_run_ids, child_task_desired_worker_labels, task_input_payload_version, max_reassignments_allowed, auth_context
 FROM
     v1_task_runtime runtime
 JOIN
@@ -1512,7 +1530,7 @@ type ListSemaphoreSlotsWithStateForWorkerRow struct {
 	BatchKey_2                   pgtype.Text        `json:"batch_key_2"`
 	RetryBackoffFactor           pgtype.Float8      `json:"retry_backoff_factor"`
 	RetryMaxBackoff              pgtype.Int4        `json:"retry_max_backoff"`
-	IsDurable                    pgtype.Bool        `json:"is_durable"`
+	IsDurable                    bool               `json:"is_durable"`
 	DesiredWorkerLabel           []byte             `json:"desired_worker_label"`
 	TriggeringEventExternalID    *uuid.UUID         `json:"triggering_event_external_id"`
 	TriggeringEventKey           pgtype.Text        `json:"triggering_event_key"`
@@ -1524,6 +1542,8 @@ type ListSemaphoreSlotsWithStateForWorkerRow struct {
 	DagParentTaskRunIds          []uuid.UUID        `json:"dag_parent_task_run_ids"`
 	ChildTaskDesiredWorkerLabels []byte             `json:"child_task_desired_worker_labels"`
 	TaskInputPayloadVersion      int16              `json:"task_input_payload_version"`
+	MaxReassignmentsAllowed      pgtype.Int4        `json:"max_reassignments_allowed"`
+	AuthContext                  []byte             `json:"auth_context"`
 }
 
 func (q *Queries) ListSemaphoreSlotsWithStateForWorker(ctx context.Context, db DBTX, arg ListSemaphoreSlotsWithStateForWorkerParams) ([]*ListSemaphoreSlotsWithStateForWorkerRow, error) {
@@ -1599,6 +1619,8 @@ func (q *Queries) ListSemaphoreSlotsWithStateForWorker(ctx context.Context, db D
 			&i.DagParentTaskRunIds,
 			&i.ChildTaskDesiredWorkerLabels,
 			&i.TaskInputPayloadVersion,
+			&i.MaxReassignmentsAllowed,
+			&i.AuthContext,
 		); err != nil {
 			return nil, err
 		}
@@ -1842,10 +1864,10 @@ LIMIT
 
 type ListWorkersParams struct {
 	Tenantid           uuid.UUID        `json:"tenantid"`
-	IncludeOperators   pgtype.Bool      `json:"includeOperators"`
+	IncludeOperators   *bool            `json:"includeOperators"`
 	ActionId           pgtype.Text      `json:"actionId"`
 	LastHeartbeatAfter pgtype.Timestamp `json:"lastHeartbeatAfter"`
-	Assignable         pgtype.Bool      `json:"assignable"`
+	Assignable         *bool            `json:"assignable"`
 	Statuses           []string         `json:"statuses"`
 	LabelKeys          []string         `json:"labelKeys"`
 	LabelValues        []string         `json:"labelValues"`
@@ -1907,6 +1929,58 @@ func (q *Queries) ListWorkers(ctx context.Context, db DBTX, arg ListWorkersParam
 			return nil, err
 		}
 		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockDeadOperatorWorkers = `-- name: LockDeadOperatorWorkers :many
+SELECT w."id"
+FROM "Worker" w
+WHERE
+    w."tenantId" = $1::uuid
+    AND w."operatorId" = $2::uuid
+    AND w."id" <> $3::uuid
+    AND (w."isActive" OR w."operatorActionCount" > 0)
+    AND NOT (
+        w."isActive"
+        AND EXISTS (
+            SELECT 1
+            FROM "Dispatcher" d
+            WHERE
+                d."id" = w."dispatcherId"
+                AND d."isActive" = TRUE
+                AND d."lastHeartbeatAt" > NOW() - INTERVAL '15 seconds'
+        )
+    )
+ORDER BY w."id"
+FOR UPDATE
+`
+
+type LockDeadOperatorWorkersParams struct {
+	Tenantid     uuid.UUID `json:"tenantid"`
+	Operatorid   uuid.UUID `json:"operatorid"`
+	Keepworkerid uuid.UUID `json:"keepworkerid"`
+}
+
+// The operator's workers, other than @keepWorkerId, that no longer serve it but still hold links
+// or count as active. Locked in id order, so concurrent releases of one operator queue instead of
+// deadlocking, and a delta still in flight on one of them commits before its links are released.
+func (q *Queries) LockDeadOperatorWorkers(ctx context.Context, db DBTX, arg LockDeadOperatorWorkersParams) ([]uuid.UUID, error) {
+	rows, err := db.Query(ctx, lockDeadOperatorWorkers, arg.Tenantid, arg.Operatorid, arg.Keepworkerid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1989,6 +2063,42 @@ WHERE w."id" = $1::uuid
 func (q *Queries) RefreshWorkerActionHash(ctx context.Context, db DBTX, workerid uuid.UUID) error {
 	_, err := db.Exec(ctx, refreshWorkerActionHash, workerid)
 	return err
+}
+
+const releaseWorkers = `-- name: ReleaseWorkers :one
+WITH unlinked AS (
+    DELETE FROM "_ActionToWorker" aw
+    USING "Worker" w
+    WHERE
+        aw."B" = w."id"
+        AND w."id" = ANY($1::uuid[])
+        AND w."tenantId" = $2::uuid
+    RETURNING aw."A"
+), released AS (
+    UPDATE "Worker" w
+    SET
+        "operatorActionCount" = 0,
+        "actionHash" = NULL,
+        "isActive" = FALSE
+    WHERE
+        w."id" = ANY($1::uuid[])
+        AND w."tenantId" = $2::uuid
+)
+SELECT count(*)::bigint AS released FROM unlinked
+`
+
+type ReleaseWorkersParams struct {
+	Workerids []uuid.UUID `json:"workerids"`
+	Tenantid  uuid.UUID   `json:"tenantid"`
+}
+
+// Unlinks every action from the workers, zeroes their link counts and marks them inactive, so
+// they no longer count against their operator's action budget or hold the operator.
+func (q *Queries) ReleaseWorkers(ctx context.Context, db DBTX, arg ReleaseWorkersParams) (int64, error) {
+	row := db.QueryRow(ctx, releaseWorkers, arg.Workerids, arg.Tenantid)
+	var released int64
+	err := row.Scan(&released)
+	return released, err
 }
 
 const settleWorkerActionsDelta = `-- name: SettleWorkerActionsDelta :one
@@ -2101,7 +2211,7 @@ RETURNING id, "createdAt", "updatedAt", "deletedAt", "tenantId", "lastHeartbeatA
 type UpdateWorkerParams struct {
 	DispatcherId      *uuid.UUID       `json:"dispatcherId"`
 	LastHeartbeatAt   pgtype.Timestamp `json:"lastHeartbeatAt"`
-	IsPaused          pgtype.Bool      `json:"isPaused"`
+	IsPaused          *bool            `json:"isPaused"`
 	ID                uuid.UUID        `json:"id"`
 	Tenantid          uuid.UUID        `json:"tenantid"`
 	ListenerSessionId *uuid.UUID       `json:"listenerSessionId"`

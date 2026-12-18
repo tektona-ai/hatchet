@@ -19,6 +19,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/datautils"
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
+	"github.com/hatchet-dev/hatchet/internal/gocronutils"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/queueutils"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
@@ -28,6 +29,7 @@ import (
 	tasktypesv1 "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/internal/syncx"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
@@ -90,8 +92,8 @@ func (d *DispatcherImpl) V1() *DispatcherServiceImpl {
 	return d.serviceV1
 }
 
-func (d *DispatcherImpl) TriggerDAGStep(ctx context.Context, tenantId uuid.UUID, req *operator.DAGStepTriggerRequest) (*operator.DAGStepTriggerResult, error) {
-	return d.serviceV1.TriggerDAGStep(ctx, tenantId, req)
+func (d *DispatcherImpl) TriggerDAGSteps(ctx context.Context, tenantId uuid.UUID, reqs []*operator.DAGStepTriggerRequest) ([]*operator.DAGStepTriggerResult, error) {
+	return d.serviceV1.TriggerDAGSteps(ctx, tenantId, reqs)
 }
 
 func (d *DispatcherImpl) CancelDAGChildren(ctx context.Context, tenantId uuid.UUID, taskExternalIds []uuid.UUID) error {
@@ -190,7 +192,7 @@ func defaultDispatcherOpts() *DispatcherOpts {
 		alerter:                             alerter,
 		analytics:                           analytics.NoOpAnalytics{},
 		payloadSizeThreshold:                3 * 1024 * 1024,
-		defaultMaxWorkerLockAcquisitionTime: 250 * time.Millisecond,
+		defaultMaxWorkerLockAcquisitionTime: time.Second,
 		workflowRunBufferSize:               1000,
 		streamEventBufferTimeout:            5 * time.Second,
 	}
@@ -347,7 +349,7 @@ func New(fs ...DispatcherOpt) (*DispatcherImpl, error) {
 		streamEventBufferTimeout:            opts.streamEventBufferTimeout,
 		version:                             opts.version,
 		refreshTimeoutBuf:                   newRefreshTimeoutBuffer(),
-		serviceV1:                           newDispatcherService(opts.repov1, opts.mqv1, opts.pubsub, v, opts.l, opts.dispatcherId, opts.analytics, a, opts.promGate),
+		serviceV1:                           newDispatcherService(opts.repov1, opts.mqv1, opts.pubsub, v, opts.l, opts.dispatcherId, opts.analytics, a, opts.promGate, opts.payloadSizeThreshold),
 	}, nil
 }
 
@@ -366,8 +368,9 @@ func (d *DispatcherImpl) Start() (func() error, error) {
 		return nil, err
 	}
 
-	_, err = d.s.NewJob(
-		gocron.DurationJob(time.Second*5),
+	_, err = gocronutils.NewJitteredDurationJob(
+		d.s,
+		time.Second*5,
 		gocron.NewTask(
 			d.runUpdateHeartbeat(ctx),
 		),
@@ -500,7 +503,7 @@ func (d *DispatcherImpl) handleDurableCallbackCompleted(ctx context.Context, tas
 	undelivered := make([]tasktypesv1.DurableCallbackCompletedPayload, 0)
 
 	for _, payload := range payloads {
-		err := d.serviceV1.DeliverDurableEventLogEntryCompletion(
+		err := d.serviceV1.DeliverSatisfiedDurableEventLogEntry(
 			task.TenantID,
 			payload.TaskExternalId,
 			payload.InvocationCount,
@@ -513,7 +516,7 @@ func (d *DispatcherImpl) handleDurableCallbackCompleted(ctx context.Context, tas
 		)
 
 		if err != nil {
-			d.l.Warn().Err(err).Msgf("could not deliver callback completion for task %s; redelivering via the dead-letter queue", payload.TaskExternalId)
+			d.l.Warn().Err(err).Msgf("could not deliver satisfied entry for task %s; redelivering via the dead-letter queue", payload.TaskExternalId)
 			undelivered = append(undelivered, *payload)
 		}
 	}
@@ -539,14 +542,7 @@ func (d *DispatcherImpl) runUpdateHeartbeat(ctx context.Context) func() {
 	return func() {
 		d.l.Debug().Ctx(ctx).Msgf("dispatcher: updating heartbeat")
 
-		now := time.Now().UTC()
-
-		// update the heartbeat
-		_, err := d.repov1.Dispatcher().UpdateDispatcher(ctx, d.dispatcherId, &v1.UpdateDispatcherOpts{
-			LastHeartbeatAt: &now,
-		})
-
-		if err != nil {
+		if err := d.repov1.Dispatcher().Heartbeat(ctx, d.dispatcherId); err != nil {
 			d.l.Err(err).Ctx(ctx).Msg("dispatcher: could not update heartbeat")
 		}
 	}
@@ -668,7 +664,7 @@ func (d *DispatcherImpl) HandleLocalAssignments(ctx context.Context, tenantId, w
 		}
 		taskIds = append(taskIds, assigned.Task.ID)
 
-		if assigned.Task.IsDurable.Valid && assigned.Task.IsDurable.Bool {
+		if assigned.Task.IsDurable {
 			getDurableInvocationCountOpts = append(getDurableInvocationCountOpts, v1.IdInsertedAt{
 				ID:                   assigned.Task.ID,
 				InsertedAtUnixMicros: assigned.Task.InsertedAt.Time.UnixMicro(),
@@ -683,7 +679,7 @@ func (d *DispatcherImpl) HandleLocalAssignments(ctx context.Context, tenantId, w
 			d.l.Error().Err(err).Msgf("could not get durable task invocation counts for %d tasks", len(getDurableInvocationCountOpts))
 		} else {
 			for _, assigned := range tasks {
-				if assigned.Task.IsDurable.Valid && assigned.Task.IsDurable.Bool {
+				if assigned.Task.IsDurable {
 					count := invocationCounts[v1.IdInsertedAt{
 						ID:                   assigned.Task.ID,
 						InsertedAtUnixMicros: assigned.Task.InsertedAt.Time.UnixMicro(),
@@ -724,7 +720,7 @@ func (d *DispatcherImpl) populateTaskData(
 	getInvocationCountOpts := make([]v1.IdInsertedAt, 0)
 
 	for _, task := range bulkDatas {
-		if task.IsDurable.Valid && task.IsDurable.Bool {
+		if task.IsDurable {
 			getInvocationCountOpts = append(getInvocationCountOpts, v1.IdInsertedAt{
 				ID:                   task.ID,
 				InsertedAtUnixMicros: task.InsertedAt.Time.UnixMicro(),
@@ -1035,7 +1031,7 @@ func (d *DispatcherImpl) sendTasksToWorker(
 						RetryCount:             task.RetryCount,
 						DurableInvocationCount: durableInvCount,
 						WorkerId:               &workerId,
-						EventType:              sqlcv1.V1EventTypeOlapSENTTOWORKER,
+						EventType:              enums.V1EventTypeOlapSENTTOWORKER,
 						EventTimestamp:         time.Now().UTC(),
 						EventMessage:           "Sent task run to the assigned worker",
 					},
@@ -1410,7 +1406,7 @@ func (d *DispatcherImpl) handleTaskCancelled(ctx context.Context, msg *msgqueue.
 			},
 		}
 
-		if task.IsDurable.Valid && task.IsDurable.Bool {
+		if task.IsDurable {
 			durableTaskIds = append(durableTaskIds, v1.IdInsertedAt{
 				ID:                   task.ID,
 				InsertedAtUnixMicros: task.InsertedAt.Time.UnixMicro(),

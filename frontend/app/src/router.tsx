@@ -1,10 +1,12 @@
 import { config } from './config';
+import { cliAuthorizeSearchSchema } from './pages/cli/authorize/search';
 import { NotFound } from './pages/error/components/not-found';
 import ErrorBoundary from './pages/error/index.tsx';
 import { concurrencySearchSchema } from './pages/main/v1/concurrency/search';
 import Root from './pages/root.tsx';
 import { userUniverseQuery } from './providers/user-universe';
-import api, { TenantMember } from '@/lib/api';
+import type { TenantMember } from '@/lib/api';
+import api from '@/lib/api';
 import {
   controlPlaneApi,
   fetchControlPlaneStatus,
@@ -21,7 +23,7 @@ import {
   redirect,
 } from '@tanstack/react-router';
 import { Outlet } from '@tanstack/react-router';
-import { FC } from 'react';
+import type { FC } from 'react';
 import { validate } from 'uuid';
 import { z } from 'zod';
 
@@ -71,6 +73,21 @@ const authRegisterRoute = createRoute({
   ),
 });
 
+const authMFARoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: 'auth/mfa',
+  component: lazyRouteComponent(() => import('./pages/auth/mfa'), 'default'),
+});
+
+const authMagicLinkRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: 'auth/magic-link',
+  component: lazyRouteComponent(
+    () => import('./pages/auth/magic-link'),
+    'default',
+  ),
+});
+
 const onboardingVerifyRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: 'onboarding/verify-email',
@@ -88,12 +105,6 @@ const onboardingVerifyRoute = createRoute({
     () => import('./pages/onboarding/verify-email'),
     'default',
   ),
-});
-
-const redeemOffersRoute = createRoute({
-  getParentRoute: () => authenticatedRoute,
-  path: 'redeem',
-  component: lazyRouteComponent(() => import('./pages/redeem'), 'default'),
 });
 
 const organizationsRoute = createRoute({
@@ -202,6 +213,15 @@ const organizationComplianceRoute = createRoute({
   component: lazyRouteComponent(
     () => import('./pages/organizations/$organization/sections'),
     'OrganizationCompliancePage',
+  ),
+});
+
+const organizationUserRoute = createRoute({
+  getParentRoute: () => organizationSettingsLayoutRoute,
+  path: 'user',
+  component: lazyRouteComponent(
+    () => import('./pages/main/v1/settings/user'),
+    'default',
   ),
 });
 
@@ -395,6 +415,16 @@ const onboardingNoTenantsRoute = createRoute({
   ),
 });
 
+export const cliAuthorizeRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: 'cli/authorize',
+  component: lazyRouteComponent(
+    () => import('./pages/cli/authorize'),
+    'default',
+  ),
+  validateSearch: cliAuthorizeSearchSchema,
+});
+
 const onboardingInvitesRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: 'onboarding/invites',
@@ -456,6 +486,7 @@ const tenantRoute = createRoute({
     );
 
     if (!hasAccess) {
+      // oxlint-disable-next-line typescript/only-throw-error -- the error page reads status and statusText from a thrown Response
       throw new Response('Forbidden', { status: 403, statusText: 'Forbidden' });
     }
 
@@ -714,38 +745,20 @@ const tenantEndpointRoute = createRoute({
   ),
 });
 
-const tenantManagedWorkersRoute = createRoute({
+const tenantSandboxProvidersRoute = createRoute({
   getParentRoute: () => tenantRoute,
-  path: 'managed-workers',
+  path: 'sandbox-providers',
   component: lazyRouteComponent(
-    () => import('./pages/main/v1/managed-workers/index.tsx'),
+    () => import('./pages/main/v1/sandbox-providers'),
     'default',
   ),
 });
 
-const tenantManagedWorkersTemplateRoute = createRoute({
+const tenantSandboxProviderRoute = createRoute({
   getParentRoute: () => tenantRoute,
-  path: 'managed-workers/demo-template',
+  path: 'sandbox-providers/$sandboxProvider',
   component: lazyRouteComponent(
-    () => import('./pages/main/v1/managed-workers/demo-template/index.tsx'),
-    'default',
-  ),
-});
-
-const tenantManagedWorkersCreateRoute = createRoute({
-  getParentRoute: () => tenantRoute,
-  path: 'managed-workers/create',
-  component: lazyRouteComponent(
-    () => import('./pages/main/v1/managed-workers/create/index.tsx'),
-    'default',
-  ),
-});
-
-const tenantManagedWorkerRoute = createRoute({
-  getParentRoute: () => tenantRoute,
-  path: 'managed-workers/$managedWorker',
-  component: lazyRouteComponent(
-    () => import('./pages/main/v1/managed-workers/$managed-worker/index.tsx'),
+    () => import('./pages/main/v1/sandbox-providers/$sandboxProvider'),
     'default',
   ),
 });
@@ -975,6 +988,15 @@ const tenantSettingsResourceLimitsRoute = createRoute({
   ),
 });
 
+const tenantSettingsLabsRoute = createRoute({
+  getParentRoute: () => tenantSettingsLayoutRoute,
+  path: 'labs',
+  component: lazyRouteComponent(
+    () => import('./pages/main/v1/tenant-settings/labs'),
+    'default',
+  ),
+});
+
 const tenantLegacySettingsIngestorsRoute = createRoute({
   getParentRoute: () => tenantRoute,
   path: 'tenant-settings/ingestors',
@@ -1102,6 +1124,7 @@ const tenantSettingsSubpathRedirect = createRoute({
       tenantSettingsMembersRoute.path,
       tenantSettingsOrganizationRoute.path,
       tenantSettingsOverviewRoute.path,
+      tenantSettingsLabsRoute.path,
     ].map((p) => p.split('/').pop());
 
     if (!tenantId || !subpath || !allowedSubpaths.includes(subpath)) {
@@ -1136,10 +1159,8 @@ const tenantRoutes = [
   tenantWorkerRoute,
   tenantEndpointsRoute,
   tenantEndpointRoute,
-  tenantManagedWorkersRoute,
-  tenantManagedWorkersTemplateRoute,
-  tenantManagedWorkersCreateRoute,
-  tenantManagedWorkerRoute,
+  tenantSandboxProvidersRoute,
+  tenantSandboxProviderRoute,
   tenantOrganizationsAndTenantsRoute,
   tenantLegacySettingsIndexRoute,
   tenantLegacySettingsOverviewRoute,
@@ -1160,6 +1181,7 @@ const tenantRoutes = [
     tenantSettingsAlertingRoute,
     tenantSettingsBillingRoute,
     tenantSettingsResourceLimitsRoute,
+    tenantSettingsLabsRoute,
     tenantSettingsIngestorsRoute,
     tenantSettingsIntegrationsRoute,
     tenantSettingsOrganizationRoute,
@@ -1172,13 +1194,15 @@ const tenantRoutes = [
 
 const routeTree = rootRoute.addChildren([
   authRoute.addChildren([authLoginRoute, authRegisterRoute]),
+  authMagicLinkRoute,
+  authMFARoute,
   onboardingVerifyRoute,
   authenticatedRoute.addChildren([
     onboardingCreateTenantRoute,
     onboardingCreateOrganizationRoute,
     onboardingNoTenantsRoute,
     onboardingInvitesRoute,
-    redeemOffersRoute,
+    cliAuthorizeRoute,
     organizationsRoute.addChildren([
       organizationSettingsLayoutRoute.addChildren([
         organizationsIndexRoute,
@@ -1191,6 +1215,7 @@ const routeTree = rootRoute.addChildren([
         organizationSsoRoute,
         organizationAuditLogRoute,
         organizationComplianceRoute,
+        organizationUserRoute,
         organizationUserGroupsRoute,
       ]),
       organizationsIndexRedirectRoute,
@@ -1231,8 +1256,9 @@ export const appRoutes = {
   authRoute,
   authLoginRoute,
   authRegisterRoute,
+  authMagicLinkRoute,
+  authMFARoute,
   onboardingVerifyRoute,
-  redeemOffersRoute,
   organizationsRoute,
   organizationSettingsLayoutRoute,
   organizationsIndexRoute,
@@ -1245,6 +1271,7 @@ export const appRoutes = {
   organizationSsoRoute,
   organizationAuditLogRoute,
   organizationComplianceRoute,
+  organizationUserRoute,
   organizationUserGroupsRoute,
   organizationsIndexRedirectRoute,
   organizationLegacyBillingRoute,
@@ -1268,6 +1295,7 @@ export const appRoutes = {
   onboardingCreateOrganizationRoute,
   onboardingNoTenantsRoute,
   onboardingInvitesRoute,
+  cliAuthorizeRoute,
   tenantRoute,
   tenantEventsRoute,
   tenantLogsRoute,
@@ -1290,10 +1318,8 @@ export const appRoutes = {
   tenantWorkerRoute,
   tenantEndpointsRoute,
   tenantEndpointRoute,
-  tenantManagedWorkersRoute,
-  tenantManagedWorkersTemplateRoute,
-  tenantManagedWorkersCreateRoute,
-  tenantManagedWorkerRoute,
+  tenantSandboxProvidersRoute,
+  tenantSandboxProviderRoute,
   tenantOrganizationsAndTenantsRoute,
   tenantSettingsLayoutRoute,
   tenantSettingsIndexRoute,
@@ -1304,6 +1330,7 @@ export const appRoutes = {
   tenantSettingsAlertingRoute,
   tenantSettingsBillingRoute,
   tenantSettingsResourceLimitsRoute,
+  tenantSettingsLabsRoute,
   tenantSettingsIngestorsRoute,
   tenantSettingsIntegrationsRoute,
   tenantSettingsOrganizationRoute,

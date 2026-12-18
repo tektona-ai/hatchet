@@ -9,11 +9,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hashicorp/golang-lru/v2/expirable"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/cache"
 	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -31,6 +33,8 @@ func newWorkflowTestRepository(pool *pgxpool.Pool) *workflowRepository {
 		queries:    sqlcv1.New(),
 		v:          validator.NewDefaultValidator(),
 		queueCache: cache.New(5 * time.Minute),
+
+		eventKeyWorkflowsCache: expirable.NewLRU(10000, func(key eventKeyTenantIdTuple, value []*sqlcv1.ListWorkflowsForEventsRow) {}, 5*time.Second),
 	}
 	return &workflowRepository{sharedRepository: shared}
 }
@@ -135,10 +139,11 @@ func TestOnlyDefaultCronsAreDeleted(t *testing.T) {
 	).Scan(&triggersId)
 	require.NoError(t, err)
 
+	cronMethod := enums.WorkflowTriggerCronRefMethodsAPI
 	_, err = queries.CreateWorkflowTriggerCronRef(ctx, pool, sqlcv1.CreateWorkflowTriggerCronRefParams{
 		Workflowtriggersid: triggersId,
 		Crontrigger:        "15 * * * *",
-		Method:             sqlcv1.NullWorkflowTriggerCronRefMethods{WorkflowTriggerCronRefMethods: sqlcv1.WorkflowTriggerCronRefMethodsAPI, Valid: true},
+		Method:             &cronMethod,
 	})
 	require.NoError(t, err)
 
