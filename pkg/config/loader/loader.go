@@ -3,6 +3,7 @@
 package loader
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -165,6 +166,10 @@ func (c *ConfigLoader) InitDataLayer() (res *database.Layer, err error) {
 		return nil, fmt.Errorf("DATABASE_FAIRPOOL_SHARED_MAX_PERCENT must be from 1 to 100, got %d", cf.FairpoolSharedMaxPercent)
 	}
 
+	if cf.AcquireTimeout < 0 {
+		return nil, fmt.Errorf("DATABASE_ACQUIRE_TIMEOUT must be 0 or positive, got %s", cf.AcquireTimeout)
+	}
+
 	serverSharedFilePath := filepath.Join(c.directory, "server.yaml")
 	serverConfigFileBytes, err := loaderutils.GetConfigBytes(serverSharedFilePath)
 
@@ -222,6 +227,8 @@ func (c *ConfigLoader) InitDataLayer() (res *database.Layer, err error) {
 		MinConns:        int32(cf.MinConns), // nolint: gosec
 		MaxConnLifetime: cf.MaxConnLifetime,
 		MaxConnIdleTime: cf.MaxConnIdleTime,
+		DialTimeout:     cf.DialTimeout,
+		ConnectTimeout:  cf.ConnectTimeout,
 	})
 	if err != nil {
 		return nil, err
@@ -254,6 +261,7 @@ func (c *ConfigLoader) InitDataLayer() (res *database.Layer, err error) {
 		MaxPercent:       cf.FairpoolTenantMaxPercent,
 		SharedMaxPercent: cf.FairpoolSharedMaxPercent,
 		MaxWait:          cf.FairpoolTenantMaxWait,
+		AcquireTimeout:   cf.AcquireTimeout,
 		PoolName:         "main",
 		L:                &l,
 	})
@@ -288,6 +296,8 @@ func (c *ConfigLoader) InitDataLayer() (res *database.Layer, err error) {
 			MinConns:        int32(cf.ReadReplicaMinConns), // nolint: gosec
 			MaxConnLifetime: cf.MaxConnLifetime,
 			MaxConnIdleTime: cf.MaxConnIdleTime,
+			DialTimeout:     cf.DialTimeout,
+			ConnectTimeout:  cf.ConnectTimeout,
 		})
 
 		if err != nil {
@@ -305,6 +315,7 @@ func (c *ConfigLoader) InitDataLayer() (res *database.Layer, err error) {
 			MaxPercent:       cf.FairpoolTenantMaxPercent,
 			SharedMaxPercent: cf.FairpoolSharedMaxPercent,
 			MaxWait:          cf.FairpoolTenantMaxWait,
+			AcquireTimeout:   cf.AcquireTimeout,
 			PoolName:         "read-replica",
 			L:                &l,
 		})
@@ -323,6 +334,8 @@ func (c *ConfigLoader) InitDataLayer() (res *database.Layer, err error) {
 		MinConns:        int32(cf.DDLPoolMinConns), // nolint: gosec
 		MaxConnLifetime: cf.MaxConnLifetime,
 		MaxConnIdleTime: cf.MaxConnIdleTime,
+		DialTimeout:     cf.DialTimeout,
+		ConnectTimeout:  cf.ConnectTimeout,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("could not parse direct database url: %w", err)
@@ -359,6 +372,7 @@ func (c *ConfigLoader) InitDataLayer() (res *database.Layer, err error) {
 		RetryQueueLimit:      scf.Runtime.TaskOperationLimits.RetryQueueLimit,
 		DurableSleepLimit:    scf.Runtime.TaskOperationLimits.DurableSleepLimit,
 		ReassignUnackedTasks: scf.Runtime.TaskOperationLimits.ReassignUnackedTasks,
+		ChildRunDirectSpawn:  scf.Runtime.TaskOperationLimits.ChildRunDirectSpawn,
 	}
 
 	inlineStoreTTLDays := scf.PayloadStore.InlineStoreTTLDays
@@ -406,6 +420,89 @@ func (c *ConfigLoader) InitDataLayer() (res *database.Layer, err error) {
 		durableEventBufferOpts,
 	)
 
+	cleanupOLAP := func() error { return nil }
+
+	// a pool for a separate OLAP database, if configured. Reads and writes of the OLAP tables go
+	// there; the main database keeps the core tables only.
+	if cf.OLAP.DatabaseURL != "" {
+		olapConfig, err := NewPgxPoolConfig(cf.OLAP.DatabaseURL, PgxPoolOpts{
+			ApplicationName: appName + ":olap",
+			MaxConns:        int32(cmp.Or(cf.OLAP.MaxConns, cf.MaxConns)), // nolint: gosec
+			MinConns:        int32(cmp.Or(cf.OLAP.MinConns, cf.MinConns)), // nolint: gosec
+			MaxConnLifetime: cmp.Or(cf.OLAP.MaxConnLifetime, cf.MaxConnLifetime),
+			MaxConnIdleTime: cmp.Or(cf.OLAP.MaxConnIdleTime, cf.MaxConnIdleTime),
+			DialTimeout:     cmp.Or(cf.OLAP.DialTimeout, cf.DialTimeout),
+			ConnectTimeout:  cmp.Or(cf.OLAP.ConnectTimeout, cf.ConnectTimeout),
+		})
+
+		if err != nil {
+			return nil, fmt.Errorf("could not parse olap database url: %w", err)
+		}
+
+		if cf.LogQueries {
+			olapConfig.ConnConfig.Tracer = &tracelog.TraceLog{
+				Logger:   pgxzero.NewLogger(l),
+				LogLevel: tracelog.LogLevelDebug,
+			}
+		}
+
+		if cf.EnforceUTCTimezone {
+			if err := checkDatabaseTimezone(olapConfig.ConnConfig, "", "olap database", &l); err != nil {
+				return nil, err
+			}
+		}
+
+		olapTenantMaxPercent := cmp.Or(cf.OLAP.FairpoolTenantMaxPercent, cf.FairpoolTenantMaxPercent)
+		olapSharedMaxPercent := cmp.Or(cf.OLAP.FairpoolSharedMaxPercent, cf.FairpoolSharedMaxPercent)
+
+		if olapTenantMaxPercent < 1 || olapTenantMaxPercent > 100 {
+			return nil, fmt.Errorf("OLAP_DATABASE_FAIRPOOL_TENANT_MAX_PERCENT must be from 1 to 100, got %d", olapTenantMaxPercent)
+		}
+
+		if olapSharedMaxPercent < 1 || olapSharedMaxPercent > 100 {
+			return nil, fmt.Errorf("OLAP_DATABASE_FAIRPOOL_SHARED_MAX_PERCENT must be from 1 to 100, got %d", olapSharedMaxPercent)
+		}
+
+		olapPool, err := fairpool.NewWithConfig(context.Background(), olapConfig, fairpool.Options{
+			MaxPercent:       olapTenantMaxPercent,
+			SharedMaxPercent: olapSharedMaxPercent,
+			MaxWait:          cmp.Or(cf.OLAP.FairpoolTenantMaxWait, cf.FairpoolTenantMaxWait),
+			PoolName:         "olap",
+			L:                &l,
+		})
+
+		if err != nil {
+			return nil, fmt.Errorf("could not connect to olap database: %w", err)
+		}
+
+		olap, cleanupOLAPRepo := repov1.NewOLAPRepositoryFromFairPool(
+			olapPool,
+			&l,
+			olapPartitionRetention,
+			scf.Runtime.Limits,
+			scf.Runtime.EnforceLimits,
+			payloadStoreOpts,
+			statusUpdateOpts,
+			cf.CacheDuration,
+			true,
+		)
+
+		// Shared payloads (referenced payloads, and inputs left out of OLAP under payload
+		// consolidation) live in the main database, so the OLAP repository reads them through the
+		// core payload store.
+		olap.SetPayloadStoreOnSeparateDatabase(v1.Payloads())
+
+		v1.OverwriteOLAPRepository(olap)
+
+		cleanupOLAP = func() error {
+			err := cleanupOLAPRepo()
+
+			olapPool.Close()
+
+			return err
+		}
+	}
+
 	if readReplicaPool != nil {
 		v1.OLAP().SetReadReplicaPool(readReplicaPool)
 	}
@@ -414,10 +511,18 @@ func (c *ConfigLoader) InitDataLayer() (res *database.Layer, err error) {
 		Disconnect: func() error {
 			ch.Stop()
 
-			return cleanupV1()
+			olapErr := cleanupOLAP()
+
+			if err := cleanupV1(); err != nil {
+				return err
+			}
+
+			return olapErr
 		},
 		Pool:              pool,
 		DirectDatabaseURL: databaseUrl,
+		DialTimeout:       cf.DialTimeout,
+		ConnectTimeout:    cf.ConnectTimeout,
 		DDLPool:           ddlPool,
 		V1:                v1,
 		Seed:              cf.Seed,
@@ -426,9 +531,10 @@ func (c *ConfigLoader) InitDataLayer() (res *database.Layer, err error) {
 			AuditLogs:                       scf.Runtime.DefaultTenantEntitlements.AuditLogs,
 			PrometheusMetrics:               scf.Runtime.DefaultTenantEntitlements.PrometheusMetrics,
 			StrictAdditionalMetadataFilters: scf.Runtime.DefaultTenantEntitlements.StrictAdditionalMetadataFilters,
-			DAGOperator:                     scf.Runtime.DefaultTenantEntitlements.DAGOperator,
 			DurableStreams:                  scf.Runtime.DefaultTenantEntitlements.DurableStreams,
 			ServerlessOperator:              scf.Runtime.DefaultTenantEntitlements.ServerlessOperator,
+			SandboxOperator:                 scf.Runtime.DefaultTenantEntitlements.SandboxOperator,
+			OperatorStepDirectCompletion:    scf.Runtime.DefaultTenantEntitlements.OperatorStepDirectCompletion,
 		},
 	}, nil
 }
@@ -872,16 +978,16 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		return dc.V1.TenantEntitlement().HasEntitlement(ctx, tenantId, repov1.EntitlementPrometheusMetrics)
 	}, cf.Prometheus.TenantScoped, &l)
 
-	concurrencyOutbox, cleanupConcurrencyOutbox, err := newConcurrencyOutbox(dc.Pool, l)
+	outbox, cleanupOutbox, err := newOutbox(dc.Pool, l)
 
 	if err != nil {
-		return nil, nil, fmt.Errorf("could not create concurrency outbox: %w", err)
+		return nil, nil, fmt.Errorf("could not create outbox: %w", err)
 	}
 
 	schedulingPoolV1, cleanupSchedulingPoolV1, err := v1.NewSchedulingPool(
 		dc.V1.Scheduler(),
 		dc.V1.Tasks(),
-		concurrencyOutbox,
+		outbox,
 		&queueLogger,
 		cf.Runtime.SingleQueueLimit,
 		cf.Runtime.SchedulerConcurrencyRateLimit,
@@ -907,7 +1013,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 
 		cleanupSecurityCheck()
 
-		cleanupConcurrencyOutbox()
+		cleanupOutbox()
 
 		if err := cleanupSchedulingPoolV1(); err != nil {
 			return fmt.Errorf("error cleaning up scheduling pool (v1): %w", err)
@@ -949,6 +1055,10 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 
 	if cf.Runtime.OperatorInfraBlockedCIDRsString != "" {
 		cf.Runtime.OperatorInfraBlockedCIDRs = getStrArr(cf.Runtime.OperatorInfraBlockedCIDRsString)
+	}
+
+	if cf.Runtime.SandboxOperator.BlocklistExceptionsString != "" {
+		cf.Runtime.SandboxOperator.BlocklistExceptions = strings.Fields(cf.Runtime.SandboxOperator.BlocklistExceptionsString)
 	}
 
 	// The API server creates tenant rows with this value, so it is checked whether or not the
@@ -1002,6 +1112,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		EnableDataRetention:    cf.EnableDataRetention,
 		EnableWorkerRetention:  cf.EnableWorkerRetention,
 		SchedulingPoolV1:       schedulingPoolV1,
+		AuditLogOutbox:         repov1.NewAuditLogOutbox(outbox, dc.Pool),
 		Version:                version,
 		Sampling:               cf.Sampling,
 		Operations:             cf.OLAP,
@@ -1034,6 +1145,8 @@ func createPubSubV1(dc *database.Layer, cf *server.ServerConfigFile, l *zerolog.
 		pubsubPoolConfig.MaxConns = cf.MessageQueue.PubSub.Postgres.MaxConns
 		pubsubPoolConfig.MinConns = cf.MessageQueue.PubSub.Postgres.MinConns
 		pubsubPoolConfig.ConnConfig.Tracer = newOTelPgxTracer()
+
+		boundPgxConnect(pubsubPoolConfig.ConnConfig, dc.DialTimeout, dc.ConnectTimeout)
 
 		pubsubPool, err := pgxpool.NewWithConfig(context.Background(), pubsubPoolConfig)
 
@@ -1516,13 +1629,13 @@ func firstNWords(s string, n int) string {
 	return strings.ToUpper(strings.TrimSpace(s[:end]))
 }
 
-func newConcurrencyOutbox(pool *pgxpool.Pool, l zerolog.Logger) (pgoutbox.Outbox, func(), error) {
+func newOutbox(pool *pgxpool.Pool, l zerolog.Logger) (pgoutbox.Outbox, func(), error) {
 	ctx, cancel := context.WithCancel(context.Background()) // nolint:govet
 
-	// the scheduler's outbox shares the same database connection pool, this means that we need to be
+	// the outbox shares the engine's database connection pool, this means that we need to be
 	// careful not to cause deadlocks by opening a tx inside of a tx. The outbox methods all have a tx-scoped
 	// method which should be used instead of the non-scoped versions.
-	concurrencyOutbox, err := pgoutbox.NewOutbox(
+	outbox, err := pgoutbox.NewOutbox(
 		ctx,
 		pool,
 		pgoutbox.WithAutoMigrate(false),
@@ -1531,8 +1644,8 @@ func newConcurrencyOutbox(pool *pgxpool.Pool, l zerolog.Logger) (pgoutbox.Outbox
 	)
 
 	if err != nil {
-		return nil, nil, fmt.Errorf("could not create concurrency outbox: %w", err) // nolint:govet
+		return nil, nil, fmt.Errorf("could not create outbox: %w", err) // nolint:govet
 	}
 
-	return concurrencyOutbox, cancel, nil
+	return outbox, cancel, nil
 }

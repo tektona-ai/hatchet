@@ -14,13 +14,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	v1 "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	"github.com/hatchet-dev/hatchet/pkg/encryption"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
 	"github.com/hatchet-dev/hatchet/pkg/operator/safeclient"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -545,7 +545,7 @@ type endpointSpec struct {
 	enabled   bool
 	// durable is the row's durable_supported: what the endpoint's last healthcheck said.
 	durable bool
-	healthy pgtype.Bool
+	healthy *bool
 }
 
 // newEndpointRow builds an endpoint row with a fresh id. URLs derive from the
@@ -555,7 +555,7 @@ func newEndpointRow(spec endpointSpec) *sqlcv1.V1ServerlessEndpoint {
 		ID:                    uuid.New(),
 		TenantID:              spec.tenantId,
 		Name:                  spec.name,
-		Kind:                  sqlcv1.V1ServerlessEndpointKindGENERICHTTP,
+		Kind:                  enums.V1ServerlessEndpointKindGENERICHTTP,
 		HealthcheckUrl:        "https://" + spec.name + ".example.test/health",
 		TriggerUrl:            "https://" + spec.name + ".example.test/trigger",
 		SigningSecretEnc:      "enc:test-signing-secret-0123456789-" + spec.name,
@@ -611,11 +611,22 @@ func newTestEnv(t *testing.T) *testEnv {
 }
 
 // addEndpoint stores the row and installs a healthcheck handler that advertises the row's
-// registered actions, so the first poll changes nothing.
+// registered actions and durable support, so the first poll changes nothing. Leaving durable
+// out would make that poll clear durable_supported in the cache, racing any durable delivery
+// the test makes before it lands.
 func (e *testEnv) addEndpoint(row *sqlcv1.V1ServerlessEndpoint) {
 	e.repo.AddEndpoint(row)
 
-	e.sender.respond(row.HealthcheckUrl, http.StatusOK, healthcheckBody(row.RegisteredActions...))
+	b, err := contract.Marshal(&v1.ServerlessHealthcheckResponse{
+		Actions: row.RegisteredActions,
+		Durable: &v1.ServerlessDurableSupport{Supported: row.DurableSupported},
+	})
+
+	if err != nil {
+		panic(err)
+	}
+
+	e.sender.respond(row.HealthcheckUrl, http.StatusOK, string(b))
 }
 
 func (e *testEnv) unit(row *sqlcv1.V1ServerlessEndpoint) memrepo.Unit {

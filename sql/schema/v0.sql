@@ -156,6 +156,10 @@ CREATE TABLE "APIToken" (
     "nextAlertAt" TIMESTAMP(3),
     "internal" BOOLEAN NOT NULL DEFAULT false,
     "readOnly" BOOLEAN NOT NULL DEFAULT false,
+    "capabilities" TEXT[],
+    "revokedAt" TIMESTAMPTZ(3),
+    "runContext" JSONB,
+    "spawnCount" INTEGER NOT NULL DEFAULT 0,
 
     CONSTRAINT "APIToken_pkey" PRIMARY KEY ("id")
 );
@@ -189,6 +193,7 @@ CREATE TABLE "Dispatcher" (
     "deletedAt" TIMESTAMP(3),
     "lastHeartbeatAt" TIMESTAMP(3),
     "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "heartbeatingSince" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "Dispatcher_pkey" PRIMARY KEY ("id")
 );
@@ -460,6 +465,7 @@ CREATE TABLE "Step" (
     "scheduleTimeout" TEXT NOT NULL DEFAULT '5m',
     "isDurable" BOOLEAN NOT NULL DEFAULT false,
     "isDagOrchestrator" BOOLEAN NOT NULL DEFAULT false,
+    "maxReassignmentsAllowed" INTEGER,
 
     CONSTRAINT "Step_pkey" PRIMARY KEY ("id")
 );
@@ -924,7 +930,7 @@ CREATE TABLE "Workflow" (
     "tenantId" UUID NOT NULL,
     "name" TEXT NOT NULL,
     "description" TEXT,
-    "isPaused" BOOLEAN DEFAULT false,
+    "isPaused" BOOLEAN NOT NULL DEFAULT false,
     "pausedWorkflowCronRunQueueBehavior" "WorkflowPauseQueueBehavior",
     "pausedWorkflowScheduledRunQueueBehavior" "WorkflowPauseQueueBehavior",
     "pausedWorkflowQueueTTL" INTERVAL,
@@ -1136,6 +1142,7 @@ CREATE TABLE
         "idempotencyMethod" idempotency_method,
         "isUsingDagOperator" BOOLEAN NOT NULL DEFAULT false,
         "dagShape" JSONB,
+        "requiresAuth" BOOLEAN NOT NULL DEFAULT false,
         CONSTRAINT "WorkflowVersion_pkey" PRIMARY KEY ("id")
     );
 
@@ -1193,6 +1200,10 @@ CREATE INDEX "MessageQueueItem_queueId_expiresAt_readAfter_status_id_idx" ON "Me
 
 -- CreateIndex
 CREATE UNIQUE INDEX "APIToken_id_key" ON "APIToken" ("id" ASC);
+
+CREATE INDEX "APIToken_tenantId_user_idx" ON "APIToken" ("tenantId") WHERE "internal" = false;
+
+CREATE INDEX "APIToken_runToken_createdAt_idx" ON "APIToken" ("createdAt") WHERE "runContext" IS NOT NULL;
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Action_id_key" ON "Action" ("id" ASC);
@@ -1499,6 +1510,9 @@ CREATE INDEX "Worker_tenantId_actionHash_idx" ON "Worker" ("tenantId", "actionHa
 
 -- CreateIndex
 CREATE INDEX "Worker_tenantId_operatorId_idx" ON "Worker" ("tenantId", "operatorId");
+
+-- CreateIndex
+CREATE INDEX "Worker_tenantId_operatorId_active_idx" ON "Worker" ("tenantId", "operatorId") WHERE "isActive" AND "operatorId" IS NOT NULL;
 
 -- CreateIndex
 CREATE INDEX "WorkerAssignEvent_workerId_id_idx" ON "WorkerAssignEvent" ("workerId" ASC, "id" ASC);

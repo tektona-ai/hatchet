@@ -1,17 +1,12 @@
 import useControlPlane from '@/hooks/use-control-plane';
 import api, { controlPlaneApi } from '@/lib/api/api';
-import { OrganizationForUserList } from '@/lib/api/generated/cloud/data-contracts';
-import { TenantMember } from '@/lib/api/generated/data-contracts';
+import type { OrganizationForUserList } from '@/lib/api/generated/control-plane/data-contracts';
+import type { TenantMember } from '@/lib/api/generated/data-contracts';
 import { useApiError } from '@/lib/hooks';
-import { appRoutes } from '@/router';
-import {
-  useMutation,
-  UseMutationResult,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
-import { AxiosError } from 'axios';
+import { reloadToLogin } from '@/lib/redirect';
+import type { UseMutationResult } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { AxiosError } from 'axios';
 import { createContext, useCallback, useContext, useMemo } from 'react';
 import invariant from 'tiny-invariant';
 
@@ -109,7 +104,6 @@ export function UserUniverseProvider({
 }: {
   children: React.ReactNode;
 }) {
-  const navigate = useNavigate();
   const { handleApiError } = useApiError({});
   const { isControlPlaneEnabled, isControlPlaneLoading } = useControlPlane();
   const tenantMembershipAndOrganizationsQuery = useQuery({
@@ -141,9 +135,7 @@ export function UserUniverseProvider({
     },
     onError: handleApiError,
     onSettled: () => {
-      // always clear on logout attempt, even if the request fails
-      queryClient.clear();
-      navigate({ to: appRoutes.authLoginRoute.to });
+      reloadToLogin();
     },
   });
 
@@ -161,7 +153,7 @@ export function UserUniverseProvider({
             };
           }
 
-          throw result.error;
+          throw result.error ?? new Error('Refetch returned no data');
         }),
     [tenantMembershipAndOrganizationsQuery],
   );

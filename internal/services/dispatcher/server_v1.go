@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
@@ -24,9 +25,11 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/shared/rpcstream"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
@@ -364,8 +367,9 @@ type durableTaskInvocation struct {
 
 	isRunningOnOperator bool
 
-	releasesMu sync.Mutex
-	releases   map[orderedReleaseKey]*orderedRelease
+	releasesMu  sync.Mutex
+	releases    map[orderedReleaseKey]*orderedRelease
+	lastPurgeAt time.Time // guarded by releasesMu
 }
 
 type orderedReleaseKey struct {
@@ -376,7 +380,7 @@ type orderedReleaseKey struct {
 type orderedRelease struct {
 	mu                           sync.Mutex
 	maxSatisfiedOrderSentAlready int64
-	bufferedCompletions          map[int64]*contracts.DurableTaskResponse
+	bufferedSatisfiedEntries     map[int64]*contracts.DurableTaskResponse
 	oldestBufferedAt             time.Time
 	lastActivityAt               time.Time
 }
@@ -385,16 +389,16 @@ func (rel *orderedRelease) takeReleasable() []*contracts.DurableTaskResponse {
 	var toSend []*contracts.DurableTaskResponse
 
 	for {
-		next, ok := rel.bufferedCompletions[rel.maxSatisfiedOrderSentAlready+1]
+		next, ok := rel.bufferedSatisfiedEntries[rel.maxSatisfiedOrderSentAlready+1]
 		if !ok {
 			break
 		}
-		delete(rel.bufferedCompletions, rel.maxSatisfiedOrderSentAlready+1)
+		delete(rel.bufferedSatisfiedEntries, rel.maxSatisfiedOrderSentAlready+1)
 		toSend = append(toSend, next)
 		rel.maxSatisfiedOrderSentAlready++
 	}
 
-	if len(rel.bufferedCompletions) == 0 {
+	if len(rel.bufferedSatisfiedEntries) == 0 {
 		rel.oldestBufferedAt = time.Time{}
 	}
 
@@ -419,7 +423,8 @@ func (d *DispatcherServiceImpl) processDurableTaskMessage(
 	ctx context.Context,
 	invocation *durableTaskInvocation,
 	req *contracts.DurableTaskRequest,
-	registerTask func(string),
+	storeThisStreamInDurableInvocationsForTask func(taskExternalId string),
+	storeThisStreamInDurableInvocationsForWaitingTask func(taskExternalId string),
 ) {
 	if msg, isRegisterWorker := req.GetMessage().(*contracts.DurableTaskRequest_RegisterWorker); isRegisterWorker {
 		if err := d.handleRegisterWorker(ctx, invocation, msg.RegisterWorker); err != nil {
@@ -430,16 +435,16 @@ func (d *DispatcherServiceImpl) processDurableTaskMessage(
 
 	switch msg := req.GetMessage().(type) {
 	case *contracts.DurableTaskRequest_Memo:
-		registerTask(msg.Memo.DurableTaskExternalId)
+		storeThisStreamInDurableInvocationsForTask(msg.Memo.DurableTaskExternalId)
 	case *contracts.DurableTaskRequest_TriggerRuns:
-		registerTask(msg.TriggerRuns.DurableTaskExternalId)
+		storeThisStreamInDurableInvocationsForTask(msg.TriggerRuns.DurableTaskExternalId)
 	case *contracts.DurableTaskRequest_WaitFor:
-		registerTask(msg.WaitFor.DurableTaskExternalId)
+		storeThisStreamInDurableInvocationsForTask(msg.WaitFor.DurableTaskExternalId)
 	case *contracts.DurableTaskRequest_WorkerStatus:
 		// a worker that reconnects mid-wait only sends status heartbeats, so this is
-		// the only chance to route pushed completions back to its new session
+		// the only chance to route pushed satisfied entries back to its new session
 		for _, entry := range msg.WorkerStatus.WaitingEntries {
-			registerTask(entry.DurableTaskExternalId)
+			storeThisStreamInDurableInvocationsForWaitingTask(entry.DurableTaskExternalId)
 		}
 	}
 
@@ -479,8 +484,8 @@ func (s *durableTaskInvocation) getRelease(key orderedReleaseKey) (rel *orderedR
 	}
 
 	rel = &orderedRelease{
-		bufferedCompletions: make(map[int64]*contracts.DurableTaskResponse),
-		lastActivityAt:      time.Now(),
+		bufferedSatisfiedEntries: make(map[int64]*contracts.DurableTaskResponse),
+		lastActivityAt:           time.Now(),
 	}
 	s.releases[key] = rel
 	return rel, false
@@ -501,7 +506,7 @@ func (s *durableTaskInvocation) pruneIdleReleases(idle time.Duration) {
 
 	for key, rel := range s.releases {
 		rel.mu.Lock()
-		idleEnough := len(rel.bufferedCompletions) == 0 && now.Sub(rel.lastActivityAt) > idle
+		idleEnough := len(rel.bufferedSatisfiedEntries) == 0 && now.Sub(rel.lastActivityAt) > idle
 		rel.mu.Unlock()
 
 		if idleEnough {
@@ -523,7 +528,7 @@ func (s *durableTaskInvocation) deliverOrdered(taskExternalId uuid.UUID, invocat
 
 	if wasReplacedByNewerInvocation {
 		// the lower satisfied_orders of a replaced invocation will never arrive, so holding
-		// this completion would only end in a false timeout eviction
+		// this satisfied entry would only end in a false timeout eviction
 		return s.send(resp)
 	}
 
@@ -543,7 +548,7 @@ func (s *durableTaskInvocation) deliverOrdered(taskExternalId uuid.UUID, invocat
 		rel.maxSatisfiedOrderSentAlready++
 		toSend = append([]*contracts.DurableTaskResponse{resp}, rel.takeReleasable()...)
 	default:
-		if buffered, exists := rel.bufferedCompletions[order]; exists {
+		if buffered, exists := rel.bufferedSatisfiedEntries[order]; exists {
 			if buffered == nil || resp == nil {
 				return nil
 			}
@@ -559,7 +564,7 @@ func (s *durableTaskInvocation) deliverOrdered(taskExternalId uuid.UUID, invocat
 			return nil
 		}
 
-		rel.bufferedCompletions[order] = resp
+		rel.bufferedSatisfiedEntries[order] = resp
 		if rel.oldestBufferedAt.IsZero() {
 			rel.oldestBufferedAt = time.Now()
 		}
@@ -577,11 +582,11 @@ func (s *durableTaskInvocation) deliverOrdered(taskExternalId uuid.UUID, invocat
 	return nil
 }
 
-// Completions for a durable task are delivered to the worker in the order they were satisfied
+// Satisfied entries for a durable task are delivered to the worker in the order they were satisfied
 // (1, 2, 3, ...), and this engine-side counter tracks the last one sent on this stream. The
 // counter is in memory, so when the worker reconnects (network drop, engine restart) the new
-// stream starts the counter at 0 even though the worker may already have received completions 1
-// through N on the old stream. The next completion, N+1, would then be held waiting for 1..N,
+// stream starts the counter at 0 even though the worker may already have received satisfied entries 1
+// through N on the old stream. The next entry, N+1, would then be held waiting for 1..N,
 // which are never sent again, until the gap timeout evicts the task.
 //
 // The worker reports the highest satisfied order it has received in its status requests, so the
@@ -603,9 +608,9 @@ func (s *durableTaskInvocation) resumeOrderedRelease(key orderedReleaseKey, high
 	}
 
 	rel.maxSatisfiedOrderSentAlready = highestReceivedSatisfiedOrder
-	for order := range rel.bufferedCompletions {
+	for order := range rel.bufferedSatisfiedEntries {
 		if order <= highestReceivedSatisfiedOrder {
-			delete(rel.bufferedCompletions, order)
+			delete(rel.bufferedSatisfiedEntries, order)
 		}
 	}
 
@@ -636,13 +641,13 @@ func (s *durableTaskInvocation) timedOutOrderedReleases(timeout time.Duration) [
 
 	for key, rel := range s.releases {
 		rel.mu.Lock()
-		hasTimedOut := len(rel.bufferedCompletions) > 0 && !rel.oldestBufferedAt.IsZero() && now.Sub(rel.oldestBufferedAt) > timeout
+		hasTimedOut := len(rel.bufferedSatisfiedEntries) > 0 && !rel.oldestBufferedAt.IsZero() && now.Sub(rel.oldestBufferedAt) > timeout
 
 		if hasTimedOut {
 			timedOut = append(timedOut, timedOutOrderedRelease{
 				key:                   key,
 				missingSatisfiedOrder: rel.maxSatisfiedOrderSentAlready + 1,
-				heldSatisfiedOrders:   slices.Sorted(maps.Keys(rel.bufferedCompletions)),
+				heldSatisfiedOrders:   slices.Sorted(maps.Keys(rel.bufferedSatisfiedEntries)),
 			})
 		}
 
@@ -696,6 +701,11 @@ func (d *DispatcherServiceImpl) durableTask(
 
 	registeredTasks := make(map[uuid.UUID]struct{})
 
+	tenantSem, releaseTenantBudget := d.durableBudgets.tenant(tenantId)
+	defer releaseTenantBudget()
+
+	streamSem := semaphore.NewWeighted(d.durableBudgets.streamBytes)
+
 	var reqWg sync.WaitGroup
 
 	statuses := newWorkerStatusCoalescer()
@@ -711,7 +721,20 @@ func (d *DispatcherServiceImpl) durableTask(
 
 	defer reqWg.Wait()
 
-	registerTask := func(externalIdStr string) {
+	// A request for a task means this stream runs the task's current invocation, so it overwrites
+	// the entry even if another stream stored itself for a later invocation since this stream
+	// last saw the task.
+	storeThisStreamInDurableInvocationsForTask := func(externalIdStr string) {
+		taskExtId, err := uuid.Parse(externalIdStr)
+		if err != nil {
+			return
+		}
+
+		d.durableInvocations.Store(durableInvocationsKey{tenantId: tenantId, taskId: taskExtId}, invocation)
+		registeredTasks[taskExtId] = struct{}{}
+	}
+
+	storeThisStreamInDurableInvocationsForWaitingTask := func(externalIdStr string) {
 		taskExtId, err := uuid.Parse(externalIdStr)
 		if err != nil {
 			return
@@ -723,6 +746,9 @@ func (d *DispatcherServiceImpl) durableTask(
 				taskId:   taskExtId,
 			}, invocation)
 			registeredTasks[taskExtId] = struct{}{}
+		} else {
+			// the stale invocation check in handleWorkerStatus may have deleted this task's entry
+			d.durableInvocations.LoadOrStore(durableInvocationsKey{tenantId: tenantId, taskId: taskExtId}, invocation)
 		}
 	}
 
@@ -779,16 +805,16 @@ func (d *DispatcherServiceImpl) durableTask(
 
 			switch msg := r.req.GetMessage().(type) {
 			case *contracts.DurableTaskRequest_Memo:
-				registerTask(msg.Memo.DurableTaskExternalId)
+				storeThisStreamInDurableInvocationsForTask(msg.Memo.DurableTaskExternalId)
 			case *contracts.DurableTaskRequest_TriggerRuns:
-				registerTask(msg.TriggerRuns.DurableTaskExternalId)
+				storeThisStreamInDurableInvocationsForTask(msg.TriggerRuns.DurableTaskExternalId)
 			case *contracts.DurableTaskRequest_WaitFor:
-				registerTask(msg.WaitFor.DurableTaskExternalId)
+				storeThisStreamInDurableInvocationsForTask(msg.WaitFor.DurableTaskExternalId)
 			case *contracts.DurableTaskRequest_WorkerStatus:
 				// a worker that reconnects mid-wait only sends status heartbeats, so this is
-				// the only chance to route pushed completions back to its new session
+				// the only chance to route pushed satisfied entries back to its new session
 				for _, entry := range msg.WorkerStatus.WaitingEntries {
-					registerTask(entry.DurableTaskExternalId)
+					storeThisStreamInDurableInvocationsForWaitingTask(entry.DurableTaskExternalId)
 				}
 			}
 
@@ -822,9 +848,25 @@ func (d *DispatcherServiceImpl) durableTask(
 				continue
 			}
 
+			// Wait for budget on this loop, not in the handler goroutine: while it waits the stream isn't
+			// read, so HTTP/2 flow control stops the worker from sending more instead of requests piling
+			// up in memory.
+			weight := d.durableBudgets.cost(r.req)
+
+			if err := d.durableBudgets.acquire(ctx, tenantId, "stream", streamSem, weight); err != nil {
+				return nil
+			}
+
+			if err := d.durableBudgets.acquire(ctx, tenantId, "tenant", tenantSem, weight); err != nil {
+				streamSem.Release(weight)
+				return nil
+			}
+
 			reqWg.Add(1)
 			go func(req *contracts.DurableTaskRequest) {
 				defer reqWg.Done()
+				defer streamSem.Release(weight)
+				defer tenantSem.Release(weight)
 
 				if err := d.handleDurableTaskRequest(ctx, invocation, req); err != nil {
 					d.logDurableTaskRequestError(err)
@@ -874,7 +916,17 @@ func (d *DispatcherServiceImpl) RegisterDurableTask(ctx context.Context, externa
 
 	registeredTasks := make(map[uuid.UUID]struct{})
 
-	registerTask := func(externalIdStr string) {
+	storeThisStreamInDurableInvocationsForTask := func(externalIdStr string) {
+		taskExtId, err := uuid.Parse(externalIdStr)
+		if err != nil {
+			return
+		}
+
+		d.durableInvocations.Store(durableInvocationsKey{tenantId: invocation.tenantId, taskId: taskExtId}, invocation)
+		registeredTasks[taskExtId] = struct{}{}
+	}
+
+	storeThisStreamInDurableInvocationsForWaitingTask := func(externalIdStr string) {
 		taskExtId, err := uuid.Parse(externalIdStr)
 		if err != nil {
 			return
@@ -919,7 +971,7 @@ func (d *DispatcherServiceImpl) RegisterDurableTask(ctx context.Context, externa
 					return
 				}
 
-				d.processDurableTaskMessage(ctx, invocation, req, registerTask)
+				d.processDurableTaskMessage(ctx, invocation, req, storeThisStreamInDurableInvocationsForTask, storeThisStreamInDurableInvocationsForWaitingTask)
 			}
 		}
 	}()
@@ -943,6 +995,10 @@ func (d *DispatcherServiceImpl) handleDurableTaskRequest(
 		if r := recover(); r != nil {
 			_ = recoveryutils.RecoverWithAlert(d.l, d.alerter, r)
 			err = fmt.Errorf("recovered from panic handling %T: %v", req.GetMessage(), r)
+		}
+
+		if err != nil {
+			d.sendRequestFailure(invocation, req, err)
 		}
 	}()
 
@@ -972,6 +1028,56 @@ func (d *DispatcherServiceImpl) handleDurableTaskRequest(
 	}
 }
 
+// sendRequestFailure answers a memo, trigger_runs or wait_for request that failed. The worker
+// blocks on the ack for each of these, so without an answer it waits until its stream drops.
+// The handlers return an error only before sending the ack, since an error after it would
+// fail the next request of the same invocation instead. Only a panic after the ack, which is
+// an engine bug, still answers a request twice.
+func (d *DispatcherServiceImpl) sendRequestFailure(invocation *durableTaskInvocation, req *contracts.DurableTaskRequest, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, errDurableTaskSessionClosed) {
+		return
+	}
+
+	var taskExternalId string
+	var invocationCount int32
+
+	switch msg := req.GetMessage().(type) {
+	case *contracts.DurableTaskRequest_Memo:
+		taskExternalId, invocationCount = msg.Memo.DurableTaskExternalId, msg.Memo.InvocationCount
+	case *contracts.DurableTaskRequest_TriggerRuns:
+		taskExternalId, invocationCount = msg.TriggerRuns.DurableTaskExternalId, msg.TriggerRuns.InvocationCount
+	case *contracts.DurableTaskRequest_WaitFor:
+		taskExternalId, invocationCount = msg.WaitFor.DurableTaskExternalId, msg.WaitFor.InvocationCount
+	default:
+		return
+	}
+
+	// only an invalid request's message is the caller's to see; anything else may carry
+	// database or transport details
+	message := "the engine failed to handle this request"
+
+	var connectErr *connect.Error
+	if errors.As(err, &connectErr) && connectErr.Code() == connect.CodeInvalidArgument {
+		message = connectErr.Message()
+	}
+
+	sendErr := invocation.send(&contracts.DurableTaskResponse{
+		Message: &contracts.DurableTaskResponse_Error{
+			Error: &contracts.DurableTaskErrorResponse{
+				Ref: &contracts.DurableEventLogEntryRef{
+					DurableTaskExternalId: taskExternalId,
+					InvocationCount:       invocationCount,
+				},
+				ErrorType:    contracts.DurableTaskErrorType_DURABLE_TASK_ERROR_TYPE_UNSPECIFIED,
+				ErrorMessage: message,
+			},
+		},
+	})
+	if sendErr != nil {
+		d.logDurableTaskRequestError(fmt.Errorf("failed to send request failure: %w", sendErr))
+	}
+}
+
 func (d *DispatcherServiceImpl) handleRegisterWorker(
 	ctx context.Context,
 	invocation *durableTaskInvocation,
@@ -986,7 +1092,7 @@ func (d *DispatcherServiceImpl) handleRegisterWorker(
 
 	err = d.repo.Workers().UpdateWorkerDurableTaskDispatcherId(ctx, invocation.tenantId, workerId, d.dispatcherId)
 	if err != nil {
-		return connect.NewError(connect.CodeInternal, fmt.Errorf("failed to update worker durable task dispatcher id: %v", err))
+		return fmt.Errorf("failed to update worker durable task dispatcher id: %w", err)
 	}
 
 	return invocation.send(&contracts.DurableTaskResponse{
@@ -1025,6 +1131,8 @@ func (d *DispatcherServiceImpl) sendNonDeterminismError(invocation *durableTaskI
 }
 
 func (d *DispatcherServiceImpl) sendStaleInvocationEviction(invocation *durableTaskInvocation, sie *v1.StaleInvocationError) error {
+	d.durableInvocations.CompareAndDelete(durableInvocationsKey{tenantId: invocation.tenantId, taskId: sie.TaskExternalId}, invocation)
+
 	return invocation.send(&contracts.DurableTaskResponse{
 		Message: &contracts.DurableTaskResponse_ServerEvict{
 			ServerEvict: &contracts.DurableTaskServerEvictNotice{
@@ -1036,14 +1144,17 @@ func (d *DispatcherServiceImpl) sendStaleInvocationEviction(invocation *durableT
 	})
 }
 
-func (d *DispatcherServiceImpl) deliverSatisfiedEntries(tenantId uuid.UUID, taskExternalId string, result *v1.IngestDurableTaskEventResult) error {
+// deliverSatisfiedEntries runs after the ack, so it logs its failures instead of returning them:
+// a returned error would answer the request a second time (see sendRequestFailure). An entry it
+// fails to deliver is delivered again when the worker reports it as waiting.
+func (d *DispatcherServiceImpl) deliverSatisfiedEntries(invocation *durableTaskInvocation, taskExternalId string, result *v1.IngestDurableTaskEventResult) {
 	switch result.Kind {
-	case sqlcv1.V1DurableEventLogKindRUN:
+	case enums.V1DurableEventLogKindRUN:
 		for _, entry := range result.TriggerRunsResult.Entries {
 			if entry.IsSatisfied {
 				taskExtId, _ := uuid.Parse(taskExternalId)
-				if err := d.DeliverDurableEventLogEntryCompletion(
-					tenantId,
+				if err := deliverSatisfiedDurableEventLogEntryToSession(
+					invocation,
 					taskExtId,
 					result.TriggerRunsResult.InvocationCount,
 					entry.BranchId,
@@ -1053,15 +1164,16 @@ func (d *DispatcherServiceImpl) deliverSatisfiedEntries(tenantId uuid.UUID, task
 					entry.ChildTaskIsFailure,
 					entry.ChildTaskErrorMessage,
 				); err != nil {
-					return fmt.Errorf("failed to deliver callback completion for node %d: %w", entry.NodeId, err)
+					d.logDurableTaskRequestError(fmt.Errorf("failed to deliver satisfied entry for node %d: %w", entry.NodeId, err))
+					return
 				}
 			}
 		}
-	case sqlcv1.V1DurableEventLogKindMEMO:
+	case enums.V1DurableEventLogKindMEMO:
 		if result.MemoResult.IsSatisfied {
 			taskExtId, _ := uuid.Parse(taskExternalId)
-			if err := d.DeliverDurableEventLogEntryCompletion(
-				tenantId,
+			if err := deliverSatisfiedDurableEventLogEntryToSession(
+				invocation,
 				taskExtId,
 				result.MemoResult.InvocationCount,
 				result.MemoResult.BranchId,
@@ -1071,14 +1183,14 @@ func (d *DispatcherServiceImpl) deliverSatisfiedEntries(tenantId uuid.UUID, task
 				false,
 				nil,
 			); err != nil {
-				return fmt.Errorf("failed to deliver callback completion for node %d: %w", result.MemoResult.NodeId, err)
+				d.logDurableTaskRequestError(fmt.Errorf("failed to deliver satisfied entry for node %d: %w", result.MemoResult.NodeId, err))
 			}
 		}
-	case sqlcv1.V1DurableEventLogKindWAITFOR:
+	case enums.V1DurableEventLogKindWAITFOR:
 		if result.WaitForResult.IsSatisfied {
 			taskExtId, _ := uuid.Parse(taskExternalId)
-			if err := d.DeliverDurableEventLogEntryCompletion(
-				tenantId,
+			if err := deliverSatisfiedDurableEventLogEntryToSession(
+				invocation,
 				taskExtId,
 				result.WaitForResult.InvocationCount,
 				result.WaitForResult.BranchId,
@@ -1088,13 +1200,12 @@ func (d *DispatcherServiceImpl) deliverSatisfiedEntries(tenantId uuid.UUID, task
 				false,
 				nil,
 			); err != nil {
-				return fmt.Errorf("failed to deliver callback completion for node %d: %w", result.WaitForResult.NodeId, err)
+				d.logDurableTaskRequestError(fmt.Errorf("failed to deliver satisfied entry for node %d: %w", result.WaitForResult.NodeId, err))
 			}
 		}
 	default:
-		return fmt.Errorf("unknown durable event log kind: %s", result.Kind)
+		d.logDurableTaskRequestError(fmt.Errorf("unknown durable event log kind: %s", result.Kind))
 	}
-	return nil
 }
 
 func (d *DispatcherServiceImpl) handleMemo(
@@ -1120,14 +1231,14 @@ func (d *DispatcherServiceImpl) handleMemo(
 
 	task, err := d.repo.Tasks().GetTaskByExternalId(ctx, invocation.tenantId, taskExternalId, false)
 	if err != nil {
-		return connect.NewError(connect.CodeNotFound, fmt.Errorf("task not found: %v", err))
+		return fmt.Errorf("failed to get task: %w", err)
 	}
 
 	ingestionResult, err := d.repo.DurableEvents().IngestDurableTaskEvent(ctx, v1.IngestDurableTaskEventOpts{
 		BaseIngestEventOpts: &v1.BaseIngestEventOpts{
 			TenantId:        invocation.tenantId,
 			Task:            task,
-			Kind:            sqlcv1.V1DurableEventLogKindMEMO,
+			Kind:            enums.V1DurableEventLogKindMEMO,
 			InvocationCount: req.InvocationCount,
 		},
 		Memo: &v1.IngestMemoOpts{
@@ -1145,7 +1256,7 @@ func (d *DispatcherServiceImpl) handleMemo(
 	case err != nil && errors.As(err, &sie):
 		return d.sendStaleInvocationEviction(invocation, sie)
 	case err != nil:
-		return connect.NewError(connect.CodeInternal, fmt.Errorf("failed to ingest memo event: %v", err))
+		return fmt.Errorf("failed to ingest memo event: %w", err)
 	}
 
 	err = invocation.send(&contracts.DurableTaskResponse{
@@ -1161,10 +1272,12 @@ func (d *DispatcherServiceImpl) handleMemo(
 		},
 	})
 	if err != nil {
-		return connect.NewError(connect.CodeInternal, fmt.Errorf("failed to send memo ack: %v", err))
+		return fmt.Errorf("failed to send memo ack: %w", err)
 	}
 
-	return d.deliverSatisfiedEntries(invocation.tenantId, req.DurableTaskExternalId, ingestionResult)
+	d.deliverSatisfiedEntries(invocation, req.DurableTaskExternalId, ingestionResult)
+
+	return nil
 }
 
 func (d *DispatcherServiceImpl) handleTriggerRuns(
@@ -1200,7 +1313,7 @@ func (d *DispatcherServiceImpl) handleTriggerRuns(
 
 	task, err := d.repo.Tasks().GetTaskByExternalId(ctx, invocation.tenantId, taskExternalId, false)
 	if err != nil {
-		return connect.NewError(connect.CodeNotFound, fmt.Errorf("task not found: %v", err))
+		return fmt.Errorf("failed to get task: %w", err)
 	}
 
 	triggerOpts := make([]*v1.WorkflowNameTriggerOpts, 0, len(req.TriggerOpts))
@@ -1218,7 +1331,7 @@ func (d *DispatcherServiceImpl) handleTriggerRuns(
 		BaseIngestEventOpts: &v1.BaseIngestEventOpts{
 			TenantId:        invocation.tenantId,
 			Task:            task,
-			Kind:            sqlcv1.V1DurableEventLogKindRUN,
+			Kind:            enums.V1DurableEventLogKindRUN,
 			InvocationCount: req.InvocationCount,
 		},
 		TriggerRuns: &v1.IngestTriggerRunsOpts{
@@ -1235,7 +1348,7 @@ func (d *DispatcherServiceImpl) handleTriggerRuns(
 	case err != nil && errors.As(err, &sie):
 		return d.sendStaleInvocationEviction(invocation, sie)
 	case err != nil:
-		return connect.NewError(connect.CodeInternal, fmt.Errorf("failed to ingest trigger runs event: %v", err))
+		return fmt.Errorf("failed to ingest trigger runs event: %w", err)
 	}
 
 	ackResp := &contracts.DurableTaskEventTriggerRunsAckResponse{
@@ -1269,14 +1382,14 @@ func (d *DispatcherServiceImpl) handleTriggerRuns(
 			Entries:               entries,
 		})
 		if msgErr != nil {
-			return connect.NewError(connect.CodeInternal, fmt.Errorf("failed to build durable run trigger message: %v", msgErr))
+			return fmt.Errorf("failed to build durable run trigger message: %w", msgErr)
 		}
 
 		// publish before acking: if this is lost, the child task never gets created and the
 		// durable task would hang forever with no other recovery path, so treat it as fatal
 		// to the RPC rather than best-effort
 		if sendErr := d.mq.SendMessage(ctx, msgqueue.TASK_PROCESSING_QUEUE, msg); sendErr != nil {
-			return connect.NewError(connect.CodeInternal, fmt.Errorf("failed to enqueue durable run trigger: %v", sendErr))
+			return fmt.Errorf("failed to enqueue durable run trigger: %w", sendErr)
 		}
 	}
 
@@ -1286,10 +1399,12 @@ func (d *DispatcherServiceImpl) handleTriggerRuns(
 		},
 	})
 	if err != nil {
-		return connect.NewError(connect.CodeInternal, fmt.Errorf("failed to send trigger runs ack: %v", err))
+		return fmt.Errorf("failed to send trigger runs ack: %w", err)
 	}
 
-	return d.deliverSatisfiedEntries(invocation.tenantId, req.DurableTaskExternalId, ingestionResult)
+	d.deliverSatisfiedEntries(invocation, req.DurableTaskExternalId, ingestionResult)
+
+	return nil
 }
 
 func (d *DispatcherServiceImpl) handleWaitFor(
@@ -1323,7 +1438,7 @@ func (d *DispatcherServiceImpl) handleWaitFor(
 
 	task, err := d.repo.Tasks().GetTaskByExternalId(ctx, invocation.tenantId, taskExternalId, false)
 	if err != nil {
-		return connect.NewError(connect.CodeNotFound, fmt.Errorf("task not found: %v", err))
+		return fmt.Errorf("failed to get task: %w", err)
 	}
 
 	var createConditionOpts []v1.CreateExternalSignalConditionOpt
@@ -1375,7 +1490,7 @@ func (d *DispatcherServiceImpl) handleWaitFor(
 		BaseIngestEventOpts: &v1.BaseIngestEventOpts{
 			TenantId:        invocation.tenantId,
 			Task:            task,
-			Kind:            sqlcv1.V1DurableEventLogKindWAITFOR,
+			Kind:            enums.V1DurableEventLogKindWAITFOR,
 			InvocationCount: req.InvocationCount,
 		},
 		WaitFor: &v1.IngestWaitForOpts{
@@ -1393,7 +1508,7 @@ func (d *DispatcherServiceImpl) handleWaitFor(
 	case err != nil && errors.As(err, &sie):
 		return d.sendStaleInvocationEviction(invocation, sie)
 	case err != nil:
-		return connect.NewError(connect.CodeInternal, fmt.Errorf("failed to ingest wait_for event: %v", err))
+		return fmt.Errorf("failed to ingest wait_for event: %w", err)
 	}
 
 	err = invocation.send(&contracts.DurableTaskResponse{
@@ -1407,10 +1522,12 @@ func (d *DispatcherServiceImpl) handleWaitFor(
 		},
 	})
 	if err != nil {
-		return connect.NewError(connect.CodeInternal, fmt.Errorf("failed to send wait_for ack: %v", err))
+		return fmt.Errorf("failed to send wait_for ack: %w", err)
 	}
 
-	return d.deliverSatisfiedEntries(invocation.tenantId, req.DurableTaskExternalId, ingestionResult)
+	d.deliverSatisfiedEntries(invocation, req.DurableTaskExternalId, ingestionResult)
+
+	return nil
 }
 
 func (d *DispatcherServiceImpl) handleCompleteMemo(
@@ -1444,7 +1561,7 @@ func (d *DispatcherServiceImpl) handleCompleteMemo(
 		Payload:         req.Payload,
 	})
 	if err != nil {
-		return connect.NewError(connect.CodeInternal, fmt.Errorf("failed to complete memo entry: %v", err))
+		return fmt.Errorf("failed to complete memo entry: %w", err)
 	}
 
 	return nil
@@ -1485,7 +1602,8 @@ func (d *DispatcherServiceImpl) handleEvictInvocation(
 	}
 
 	if _, err := d.evictDurableTask(ctx, invocation.tenantId, taskExternalId, req.InvocationCount, durableEvictionMessage(req)); err != nil {
-		return d.sendEvictionError(invocation, req, err.Error())
+		d.l.Error().Err(err).Msg("failed to evict durable task")
+		return d.sendEvictionError(invocation, req, "failed to evict task")
 	}
 
 	return invocation.send(&contracts.DurableTaskResponse{
@@ -1518,6 +1636,12 @@ func (d *DispatcherServiceImpl) evictDurableTask(
 	d.analytics.Count(ctx, analytics.DurableTask, analytics.Evict)
 
 	task, err := d.repo.Tasks().GetTaskByExternalId(ctx, tenantId, taskExternalId, true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// This only happens if we dropped the task by retention, so there's nothing we can do here and should stop trying to evict.
+		// Reporting it as evicted makes callers send the worker or operator a server eviction notice, so it stops holding the run.
+		d.l.Warn().Str("task_external_id", taskExternalId.String()).Msg("skipping eviction of durable task with no task row")
+		return &v1.EvictTaskResult{WasEvicted: true}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("task not found: %w", err)
 	}
@@ -1572,7 +1696,7 @@ func (d *DispatcherServiceImpl) evictDurableTask(
 				RetryCount:             task.RetryCount,
 				DurableInvocationCount: invocationCount,
 				EventTimestamp:         time.Now(),
-				EventType:              sqlcv1.V1EventTypeOlapDURABLEEVICTED,
+				EventType:              enums.V1EventTypeOlapDURABLEEVICTED,
 				EventMessage:           reason,
 			},
 		)
@@ -1650,7 +1774,7 @@ func (d *DispatcherServiceImpl) handleWorkerStatus(
 			externalIds = append(externalIds, extId)
 		}
 
-		tasks, err := d.repo.Tasks().FlattenExternalIds(ctx, invocation.tenantId, externalIds)
+		tasks, err := d.repo.Tasks().ResolveTaskExternalIds(ctx, invocation.tenantId, externalIds)
 		if err != nil {
 			return fmt.Errorf("failed to look up tasks for invocation count check in worker_status: %w", err)
 		}
@@ -1658,11 +1782,10 @@ func (d *DispatcherServiceImpl) handleWorkerStatus(
 			idInsertedAts := make([]v1.IdInsertedAt, 0, len(tasks))
 			taskIdToExternalId := make(map[v1.IdInsertedAt]uuid.UUID, len(tasks))
 
-			for _, t := range tasks {
-				key := v1.IdInsertedAt{ID: t.ID, InsertedAtUnixMicros: t.InsertedAt.Time.UnixMicro()}
+			for externalId, key := range tasks {
 				idInsertedAts = append(idInsertedAts, key)
-				taskIdToExternalId[key] = t.ExternalID
-				taskInsertedAtRange.Extend(t.InsertedAt)
+				taskIdToExternalId[key] = externalId
+				taskInsertedAtRange.Extend(sqlchelpers.TimestamptzFromUnixMicros(key.InsertedAtUnixMicros))
 			}
 
 			idInsertedAtToInvocationCount, err := d.repo.DurableEvents().GetDurableTaskInvocationCounts(ctx, invocation.tenantId, idInsertedAts)
@@ -1683,7 +1806,7 @@ func (d *DispatcherServiceImpl) handleWorkerStatus(
 
 					// the stream loop registered this task for the session when the status
 					// arrived, before the invocation count was known; a stale session must not
-					// keep routing completions
+					// keep routing satisfied entries
 					d.durableInvocations.CompareAndDelete(durableInvocationsKey{
 						tenantId: invocation.tenantId,
 						taskId:   extId,
@@ -1721,8 +1844,10 @@ func (d *DispatcherServiceImpl) handleWorkerStatus(
 		d.evictIdleOperatorTasks(ctx, invocation, uniqueExternalIds, staleExternalIds, callbacks)
 	}
 
-	d.evictTimedOutOrderedReleases(ctx, invocation)
-	invocation.pruneIdleReleases(durableReleaseIdleTTL)
+	if invocation.releasePurgeDue() {
+		d.evictTimedOutOrderedReleases(ctx, invocation)
+		invocation.pruneIdleReleases(durableReleaseIdleTTL)
+	}
 
 	return nil
 }
@@ -1776,13 +1901,36 @@ func (d *DispatcherServiceImpl) evictIdleOperatorTasks(
 // durableOrderedReleaseGapTimeout bounds how long a held EntryCompleted may wait for a
 // missing lower satisfied_order before the invocation is evicted to restart cleanly.
 const durableOrderedReleaseGapTimeout = 60 * time.Second
-const durableReleaseIdleTTL = 24 * time.Hour
+
+// durableReleaseIdleTTL bounds how long a release with nothing held is kept after its last
+// delivery. Task completion is reported on the worker's action stream, which this session never
+// sees, so every finished invocation leaves a release behind until it ages out and a long TTL
+// grows the map with every task ever completed on the session. A pruned release is rebuilt from
+// the highest satisfied_order the worker reports for invocations with a pending callback.
+const durableReleaseIdleTTL = 5 * time.Minute
+
+// durableReleasePurgeInterval bounds how often the gap-timeout and idle purges walk the whole
+// release map. Workers send worker_status on every callback registration, not just on a timer,
+// so purging on each one would cost O(registration rate x live releases).
+const durableReleasePurgeInterval = 5 * time.Second
+
+func (s *durableTaskInvocation) releasePurgeDue() bool {
+	s.releasesMu.Lock()
+	defer s.releasesMu.Unlock()
+
+	if time.Since(s.lastPurgeAt) < durableReleasePurgeInterval {
+		return false
+	}
+
+	s.lastPurgeAt = time.Now()
+	return true
+}
 
 func (d *DispatcherServiceImpl) evictTimedOutOrderedReleases(ctx context.Context, invocation *durableTaskInvocation) {
 	for _, timedOut := range invocation.timedOutOrderedReleases(durableOrderedReleaseGapTimeout) {
 		key := timedOut.key
 		reason := fmt.Sprintf(
-			"completions with satisfied_order %v were held for over %s waiting for satisfied_order %d, which had not arrived when the hold timed out",
+			"satisfied entries with satisfied_order %v were held for over %s waiting for satisfied_order %d, which had not arrived when the hold timed out",
 			timedOut.heldSatisfiedOrders, durableOrderedReleaseGapTimeout, timedOut.missingSatisfiedOrder,
 		)
 
@@ -1839,13 +1987,13 @@ func (d *DispatcherServiceImpl) deliverEntryCompleted(invocation *durableTaskInv
 	})
 }
 
-// ErrNoActiveDurableInvocation is returned by DeliverDurableEventLogEntryCompletion when this
+// ErrNoActiveDurableInvocation is returned by DeliverSatisfiedDurableEventLogEntry when this
 // dispatcher has no in-memory durable session for the task -- typically because an engine restart
 // wiped it and the worker has not reconnected yet, catching this error so that messages get sent do the DLQ
 // lets DispatchCallbacks re-route it once the worker reconnects to a live dispatcher.
 var ErrNoActiveDurableInvocation = errors.New("no active durable invocation found")
 
-func (d *DispatcherServiceImpl) DeliverDurableEventLogEntryCompletion(tenantId uuid.UUID, taskExternalId uuid.UUID, invocationCount int32, branchId, nodeId int64, payload []byte, satisfiedOrder *int64, isFailure bool, errorMessage *string) error {
+func (d *DispatcherServiceImpl) DeliverSatisfiedDurableEventLogEntry(tenantId uuid.UUID, taskExternalId uuid.UUID, invocationCount int32, branchId, nodeId int64, payload []byte, satisfiedOrder *int64, isFailure bool, errorMessage *string) error {
 	inv, ok := d.durableInvocations.Load(durableInvocationsKey{
 		tenantId: tenantId,
 		taskId:   taskExternalId,
@@ -1855,6 +2003,10 @@ func (d *DispatcherServiceImpl) DeliverDurableEventLogEntryCompletion(tenantId u
 		return fmt.Errorf("%w for task %s", ErrNoActiveDurableInvocation, taskExternalId)
 	}
 
+	return deliverSatisfiedDurableEventLogEntryToSession(inv, taskExternalId, invocationCount, branchId, nodeId, payload, satisfiedOrder, isFailure, errorMessage)
+}
+
+func deliverSatisfiedDurableEventLogEntryToSession(inv *durableTaskInvocation, taskExternalId uuid.UUID, invocationCount int32, branchId, nodeId int64, payload []byte, satisfiedOrder *int64, isFailure bool, errorMessage *string) error {
 	ref := &contracts.DurableEventLogEntryRef{
 		DurableTaskExternalId: taskExternalId.String(),
 		InvocationCount:       invocationCount,
@@ -1921,54 +2073,87 @@ func (d *DispatcherServiceImpl) replayDAGStepChild(ctx context.Context, tenantId
 	return nil
 }
 
-func (d *DispatcherServiceImpl) TriggerDAGStep(ctx context.Context, tenantId uuid.UUID, req *operator.DAGStepTriggerRequest) (*operator.DAGStepTriggerResult, error) {
-	task, err := d.repo.Tasks().GetTaskByExternalId(ctx, tenantId, req.ParentTaskExternalId, false)
+func (d *DispatcherServiceImpl) TriggerDAGSteps(ctx context.Context, tenantId uuid.UUID, reqs []*operator.DAGStepTriggerRequest) ([]*operator.DAGStepTriggerResult, error) {
+	if len(reqs) == 0 {
+		return nil, nil
+	}
+
+	first := reqs[0]
+
+	for _, req := range reqs[1:] {
+		if req.ParentTaskExternalId != first.ParentTaskExternalId || req.InvocationCount != first.InvocationCount {
+			return nil, fmt.Errorf("every step in a batch must belong to the same orchestrator invocation")
+		}
+	}
+
+	task, err := d.repo.Tasks().GetTaskByExternalId(ctx, tenantId, first.ParentTaskExternalId, false)
 	if err != nil {
 		return nil, fmt.Errorf("task not found: %w", err)
 	}
 
-	childIndex := int64(req.ChildIndex)
-	stepLabel := req.ActionId
-	if parts := strings.SplitN(req.ActionId, ":", 2); len(parts) == 2 {
-		stepLabel = parts[1]
+	orchestratorWorkflowRunId := task.ExternalID
+	triggerOpts := make([]*v1.WorkflowNameTriggerOpts, len(reqs))
+
+	var orchestratorPriority *int32
+	if task.Priority.Valid {
+		orchestratorPriority = &task.Priority.Int32
 	}
 
-	orchestratorWorkflowRunId := task.ExternalID
-	workflowVersionId := req.WorkflowVersionId
-	triggerOpts := []*v1.WorkflowNameTriggerOpts{{
-		ReplayOrphanedChildren: true,
-		ParentReExecuted:       req.ParentReExecuted,
-		IsDagStepTrigger:       true,
-		TriggerTaskData: &v1.TriggerTaskData{
-			WorkflowName: req.WorkflowName,
-			// Pin to the DAG's original version so a mid-run deploy can't retarget the step.
-			WorkflowVersionId:    &workflowVersionId,
-			TargetActionId:       &req.ActionId,
-			UserMessage:          &stepLabel,
-			Data:                 []byte(req.Input),
-			AdditionalMetadata:   req.AdditionalMetadata,
-			ParentExternalId:     &task.ExternalID,
-			ParentTaskId:         &task.ID,
-			ParentTaskInsertedAt: &task.InsertedAt.Time,
-			ChildIndex:           &childIndex,
-			DagParentTaskRunIds:  req.DagParentTaskRunIds,
-			IsSkipped:            req.IsSkipped,
-			IsCancelled:          req.IsCancelled,
-			DesiredWorkerLabels:  req.DesiredWorkerLabels,
-			WorkflowRunId:        &orchestratorWorkflowRunId,
-			OlapDagId:            &task.ID,
-			OlapDagInsertedAt:    &task.InsertedAt.Time,
+	var orchestratorTriggeringEventKey *string
+	if task.TriggeringEventKey.Valid {
+		orchestratorTriggeringEventKey = &task.TriggeringEventKey.String
+	}
 
-			OrchestratorPayloadReferenceId: task.PayloadReferenceID,
-		},
-	}}
+	for i, req := range reqs {
+		childIndex := int64(req.ChildIndex)
+		stepLabel := req.ActionId
+		if parts := strings.SplitN(req.ActionId, ":", 2); len(parts) == 2 {
+			stepLabel = parts[1]
+		}
+
+		workflowVersionId := req.WorkflowVersionId
+		actionId := req.ActionId
+
+		triggerOpts[i] = &v1.WorkflowNameTriggerOpts{
+			ReplayOrphanedChildren: true,
+			ParentReExecuted:       req.ParentReExecuted,
+			IsDagStepTrigger:       true,
+			TriggerTaskData: &v1.TriggerTaskData{
+				WorkflowName: req.WorkflowName,
+				// Pin to the DAG's original version so a mid-run deploy can't retarget the step.
+				WorkflowVersionId:         &workflowVersionId,
+				TargetActionId:            &actionId,
+				UserMessage:               &stepLabel,
+				Data:                      []byte(req.Input),
+				AdditionalMetadata:        req.AdditionalMetadata,
+				AuthContext:               task.AuthContext,
+				ParentExternalId:          &task.ExternalID,
+				ParentTaskId:              &task.ID,
+				ParentTaskInsertedAt:      &task.InsertedAt.Time,
+				ChildIndex:                &childIndex,
+				DagParentTaskRunIds:       req.DagParentTaskRunIds,
+				IsSkipped:                 req.IsSkipped,
+				IsCancelled:               req.IsCancelled,
+				DesiredWorkerLabels:       req.DesiredWorkerLabels,
+				Priority:                  orchestratorPriority,
+				DesiredWorkerId:           task.DesiredWorkerID,
+				TriggeringEventExternalId: task.TriggeringEventExternalID,
+				TriggeringEventKey:        orchestratorTriggeringEventKey,
+				WorkflowRunId:             &orchestratorWorkflowRunId,
+				OlapDagId:                 &task.ID,
+				OlapDagInsertedAt:         &task.InsertedAt.Time,
+
+				OrchestratorPayloadReferenceId: task.PayloadReferenceID,
+			},
+		}
+	}
 
 	ingestionResult, err := d.repo.DurableEvents().IngestDurableTaskEvent(ctx, v1.IngestDurableTaskEventOpts{
 		BaseIngestEventOpts: &v1.BaseIngestEventOpts{
 			TenantId:        tenantId,
 			Task:            task,
-			Kind:            sqlcv1.V1DurableEventLogKindRUN,
-			InvocationCount: req.InvocationCount,
+			Kind:            enums.V1DurableEventLogKindRUN,
+			InvocationCount: first.InvocationCount,
 		},
 		TriggerRuns: &v1.IngestTriggerRunsOpts{
 			TriggerOpts: triggerOpts,
@@ -1988,11 +2173,11 @@ func (d *DispatcherServiceImpl) TriggerDAGStep(ctx context.Context, tenantId uui
 		}})
 
 		if triggerErr != nil {
-			return nil, fmt.Errorf("failed to trigger pending durable runs for dag step: %w", triggerErr)
+			return nil, fmt.Errorf("failed to trigger pending durable runs for dag steps: %w", triggerErr)
 		}
 
 		if len(celFailures) > 0 {
-			return nil, &operator.DAGStepCELFailureError{ActionId: req.ActionId, Message: celFailures[0].ErrorMessage}
+			return nil, &operator.DAGStepCELFailureError{ActionId: first.ActionId, Message: celFailures[0].ErrorMessage}
 		}
 
 		tasks = createdTasks
@@ -2005,57 +2190,79 @@ func (d *DispatcherServiceImpl) TriggerDAGStep(ctx context.Context, tenantId uui
 		}
 	}
 
-	if len(ingestionResult.TriggerRunsResult.Entries) == 0 {
-		return nil, fmt.Errorf("no entries returned from durable event ingestion")
+	// the ingest resolves each request's child external id in place and returns entries ordered
+	// by node id, so results are matched back to requests through that id
+	entryByChildExternalId := make(map[uuid.UUID]*v1.IngestTriggerRunsEntry, len(ingestionResult.TriggerRunsResult.Entries))
+
+	for _, entry := range ingestionResult.TriggerRunsResult.Entries {
+		entryByChildExternalId[entry.WorkflowRunExternalId] = entry
 	}
 
-	entry := ingestionResult.TriggerRunsResult.Entries[0]
+	invocationCount := ingestionResult.TriggerRunsResult.InvocationCount
+	results := make([]*operator.DAGStepTriggerResult, len(reqs))
+	satisfiedEntries := make([]*v1.IngestTriggerRunsEntry, 0, len(reqs))
 
-	// the operator is blocked in this call and its session channel is unbuffered
-	if entry.IsSatisfied {
-		invocationCount := ingestionResult.TriggerRunsResult.InvocationCount
+	var replayErr error
 
-		go func() {
-			err := d.DeliverDurableEventLogEntryCompletion(
-				tenantId,
-				task.ExternalID,
-				invocationCount,
-				entry.BranchId,
-				entry.NodeId,
-				entry.ResultPayload,
-				entry.SatisfiedOrder,
-				entry.ChildTaskIsFailure,
-				entry.ChildTaskErrorMessage,
-			)
+	for i, req := range reqs {
+		entry, ok := entryByChildExternalId[triggerOpts[i].ExternalId]
 
-			operatorSessionAlreadyEnded := errors.Is(err, errDurableTaskSessionClosed) || errors.Is(err, context.Canceled) || errors.Is(err, ErrNoActiveDurableInvocation)
+		if !ok {
+			return nil, &operator.DAGStepLogEntryMismatchError{ActionId: req.ActionId}
+		}
 
-			switch {
-			case err == nil:
-			case operatorSessionAlreadyEnded:
-				d.l.Debug().Err(err).Msgf("dag operator session ended before satisfied dag step completion was delivered for task %s node %d", task.ExternalID, entry.NodeId)
-			default:
-				d.l.Error().Err(err).Msgf("failed to deliver satisfied dag step completion for task %s node %d", task.ExternalID, entry.NodeId)
-			}
-		}()
-	}
+		if entry.IsSatisfied {
+			satisfiedEntries = append(satisfiedEntries, entry)
+		}
 
-	if entry.ChildNeedsReplay {
-		if err := d.replayDAGStepChild(ctx, tenantId, entry.WorkflowRunExternalId); err != nil {
-			return nil, err
+		if entry.ChildNeedsReplay {
+			replayErr = errors.Join(replayErr, d.replayDAGStepChild(ctx, tenantId, entry.WorkflowRunExternalId))
+		}
+
+		results[i] = &operator.DAGStepTriggerResult{
+			NodeId:                entry.NodeId,
+			BranchId:              entry.BranchId,
+			WorkflowRunExternalId: entry.WorkflowRunExternalId,
+			IsSatisfied:           entry.IsSatisfied,
+			ResultPayload:         entry.ResultPayload,
+			IsFailure:             entry.ChildTaskIsFailure,
+			ErrorMessage:          entry.ChildTaskErrorMessage,
+			ReExecuted:            entry.ReExecuted,
 		}
 	}
 
-	return &operator.DAGStepTriggerResult{
-		NodeId:                entry.NodeId,
-		BranchId:              entry.BranchId,
-		WorkflowRunExternalId: entry.WorkflowRunExternalId,
-		IsSatisfied:           entry.IsSatisfied,
-		ResultPayload:         entry.ResultPayload,
-		IsFailure:             entry.ChildTaskIsFailure,
-		ErrorMessage:          entry.ChildTaskErrorMessage,
-		ReExecuted:            entry.ReExecuted,
-	}, nil
+	// the operator is blocked in this call and its session channel is unbuffered
+	go func() {
+		for _, entry := range satisfiedEntries {
+			d.deliverSatisfiedDAGStep(tenantId, task.ExternalID, invocationCount, entry)
+		}
+	}()
+
+	return results, replayErr
+}
+
+func (d *DispatcherServiceImpl) deliverSatisfiedDAGStep(tenantId, orchestratorExternalId uuid.UUID, invocationCount int32, entry *v1.IngestTriggerRunsEntry) {
+	err := d.DeliverSatisfiedDurableEventLogEntry(
+		tenantId,
+		orchestratorExternalId,
+		invocationCount,
+		entry.BranchId,
+		entry.NodeId,
+		entry.ResultPayload,
+		entry.SatisfiedOrder,
+		entry.ChildTaskIsFailure,
+		entry.ChildTaskErrorMessage,
+	)
+
+	operatorSessionAlreadyEnded := errors.Is(err, errDurableTaskSessionClosed) || errors.Is(err, context.Canceled) || errors.Is(err, ErrNoActiveDurableInvocation)
+
+	switch {
+	case err == nil:
+	case operatorSessionAlreadyEnded:
+		d.l.Debug().Err(err).Msgf("dag operator session ended before the satisfied dag step entry was delivered for task %s node %d", orchestratorExternalId, entry.NodeId)
+	default:
+		d.l.Error().Err(err).Msgf("failed to deliver the satisfied dag step entry for task %s node %d", orchestratorExternalId, entry.NodeId)
+	}
 }
 
 // CancelDAGChildren cancels already-triggered DAG children on the operator's behalf, since it

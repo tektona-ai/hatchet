@@ -11,12 +11,12 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	v1 "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
 	"github.com/hatchet-dev/hatchet/pkg/operator/hostgrpc"
 	"github.com/hatchet-dev/hatchet/pkg/operator/safeclient"
@@ -29,7 +29,7 @@ const eventually = 3 * time.Second
 
 func healthyRow(spec endpointSpec) *sqlcv1.V1ServerlessEndpoint {
 	spec.enabled = true
-	spec.healthy = pgtype.Bool{Bool: true, Valid: true}
+	spec.healthy = new(true)
 
 	row := newEndpointRow(spec)
 	row.RegisteredActions = append([]string{}, spec.actions...)
@@ -202,7 +202,7 @@ func TestFailedDeltaIsRetriedOnNextPoll(t *testing.T) {
 
 	require.Len(t, env.repo.StatusWrites(), 1, "a delta the engine refused marks the endpoint")
 	assert.False(t, env.repo.StatusWrites()[0].Healthy)
-	assert.Contains(t, *env.repo.StatusWrites()[0].Error, "could not add actions")
+	assert.Equal(t, "could not register endpoint workflows", *env.repo.StatusWrites()[0].Error)
 	require.Len(t, env.repo.ActionWrites(), 1, "the row is written before the delta, so other processes see the set the endpoint serves")
 
 	union, _ := env.tenant(tenant).cache.ActionUnion()
@@ -315,7 +315,7 @@ func TestCatalogRegisteredEventSurvivesAFailedSync(t *testing.T) {
 	poller.stop()
 
 	registered := func() []repository.ServerlessEndpointEventOpts {
-		return eventsOfKind(env.repo, sqlcv1.V1ServerlessEndpointEventKindCATALOGREGISTERED)
+		return eventsOfKind(env.repo, enums.V1ServerlessEndpointEventKindCATALOGREGISTERED)
 	}
 
 	// The new action is saved on the row, then the owner's registration refuses the delta.
@@ -370,7 +370,7 @@ func TestRejectedCatalogEventStaysPendingUntilRecorded(t *testing.T) {
 	reg.mu.Unlock()
 
 	rejectedEvents := func() []repository.ServerlessEndpointEventOpts {
-		return eventsOfKind(env.repo, sqlcv1.V1ServerlessEndpointEventKindCATALOGREJECTED)
+		return eventsOfKind(env.repo, enums.V1ServerlessEndpointEventKindCATALOGREJECTED)
 	}
 
 	first := &v1.CreateWorkflowVersionRequest{Name: "first", Tasks: []*v1.CreateTaskOpts{{ReadableId: "t", Action: "svc:first"}}}
@@ -430,7 +430,8 @@ func TestTransientPutWorkflowErrorRetriesOnTheNextPoll(t *testing.T) {
 
 	require.Len(t, env.repo.StatusWrites(), 1)
 	assert.False(t, env.repo.StatusWrites()[0].Healthy)
-	assert.Contains(t, *env.repo.StatusWrites()[0].Error, "could not put workflow shared")
+	assert.Equal(t, "could not register endpoint workflows", *env.repo.StatusWrites()[0].Error)
+	assert.NotContains(t, *env.repo.StatusWrites()[0].Error, "unique constraint")
 	assert.Empty(t, env.repo.ActionWrites())
 
 	reg.mu.Lock()

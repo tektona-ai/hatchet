@@ -41,6 +41,7 @@ import (
 	"github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/logs"
 	"github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/observability"
 	"github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/proxy"
+	sandboxv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/sandbox"
 	serverlessv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/serverless"
 	streamsv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/streams"
 	"github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/tasks"
@@ -59,6 +60,8 @@ import (
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/apierrors"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	"github.com/hatchet-dev/hatchet/pkg/config/server"
+	hatchetprom "github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
+	"github.com/hatchet-dev/hatchet/pkg/o11yusage"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -86,6 +89,7 @@ type apiService struct {
 	*eventsv1.V1EventsService
 	*filtersv1.V1FiltersService
 	*serverlessv1.V1ServerlessService
+	*sandboxv1.V1SandboxService
 	*concurrencyv1.V1ConcurrencyService
 	*webhooksv1.V1WebhooksService
 	*celv1.V1CELService
@@ -95,7 +99,7 @@ type apiService struct {
 	*streamsv1.V1StreamsService
 }
 
-func newAPIService(config *server.ServerConfig) *apiService {
+func newAPIService(config *server.ServerConfig, usage *o11yusage.Aggregator) *apiService {
 	return &apiService{
 		UserService:            users.NewUserService(config),
 		TenantService:          tenants.NewTenantService(config),
@@ -118,24 +122,28 @@ func newAPIService(config *server.ServerConfig) *apiService {
 		V1EventsService:        eventsv1.NewV1EventsService(config),
 		V1FiltersService:       filtersv1.NewV1FiltersService(config),
 		V1ServerlessService:    serverlessv1.NewV1ServerlessService(config),
+		V1SandboxService:       sandboxv1.NewV1SandboxService(config),
 		V1ConcurrencyService:   concurrencyv1.NewV1ConcurrencyService(config),
 		V1WebhooksService:      webhooksv1.NewV1WebhooksService(config),
 		V1CELService:           celv1.NewV1CELService(config),
 		V1ObservabilityService: observability.NewV1ObservabilityService(config),
 		V1FeatureFlagsService:  featureflagsv1.NewV1FeatureFlagsService(config),
 		DurableTasksService:    durabletasksv1.NewDurableTasksService(config),
-		V1StreamsService:       streamsv1.NewV1StreamsService(config),
+		V1StreamsService:       streamsv1.NewV1StreamsService(config, usage),
 	}
 }
 
 type APIServer struct {
 	config                *server.ServerConfig
 	additionalMiddlewares []hatchetmiddleware.MiddlewareFunc
+	usage                 *o11yusage.Aggregator
 }
 
 func NewAPIServer(config *server.ServerConfig) *APIServer {
 	return &APIServer{
 		config: config,
+		// a no-op without a flush callback, as in OSS
+		usage: o11yusage.NewAggregator(config.Logger, config.Runtime.O11yUsageFlushInterval, config.O11yUsageFlush),
 	}
 }
 
@@ -187,14 +195,29 @@ func (t *APIServer) RunWithServer(e *echo.Echo) (func() error, error) {
 		t.config.Logger.Debug().Msgf("registered route: %s %s", route.Method, route.Path)
 	}
 
+	var stopPrometheus func() error
+
+	if t.config.Prometheus.Enabled {
+		stopPrometheus = hatchetprom.StartServer(t.config.Logger, t.config.Prometheus.Address, t.config.Prometheus.Path)
+	}
+
 	go func() {
 		if err := e.Start(fmt.Sprintf(":%d", t.config.Runtime.Port)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			panic(err)
 		}
 	}()
 
+	t.usage.Start()
+
 	cleanup := func() error {
-		return e.Shutdown(context.Background())
+		err := e.Shutdown(context.Background())
+
+		if stopPrometheus != nil {
+			err = errors.Join(err, stopPrometheus())
+		}
+
+		// after the server, so bytes from requests that were still finishing are flushed
+		return errors.Join(err, t.usage.Shutdown())
 	}
 
 	return cleanup, nil
@@ -251,9 +274,10 @@ func retryableLimitErrorHandler(next echo.HTTPErrorHandler) echo.HTTPErrorHandle
 		var limitErr *fairpool.LimitError
 
 		if errors.As(err, &limitErr) {
-			writeThrottled(fairpool.RetryAfter, c)
+			writeThrottled(limitErr.ClientMessage(), fairpool.RetryAfter, c)
 		} else if retryAfter, ok := proxy.ThrottleRetryAfter(err); ok {
-			writeThrottled(retryAfter, c)
+			// the engine's status does not say which bucket was full
+			writeThrottled(fairpool.ThrottledMessage, retryAfter, c)
 		} else {
 			next(err, c)
 		}
@@ -262,7 +286,7 @@ func retryableLimitErrorHandler(next echo.HTTPErrorHandler) echo.HTTPErrorHandle
 
 // writeThrottled writes the 429 response. The cause stays with the caller: the access logger
 // records the error returned by the handler chain, not what is written here.
-func writeThrottled(retryAfter time.Duration, c echo.Context) {
+func writeThrottled(message string, retryAfter time.Duration, c echo.Context) {
 	if c.Response().Committed {
 		return
 	}
@@ -274,7 +298,7 @@ func writeThrottled(retryAfter time.Duration, c echo.Context) {
 	if c.Request().Method == http.MethodHead {
 		err = c.NoContent(http.StatusTooManyRequests)
 	} else {
-		err = c.JSON(http.StatusTooManyRequests, apierrors.NewAPIErrors("too many concurrent database operations, retry shortly"))
+		err = c.JSON(http.StatusTooManyRequests, apierrors.NewAPIErrors(message))
 	}
 
 	if err != nil {
@@ -290,6 +314,7 @@ func (t *APIServer) getCoreEchoService() (*echo.Echo, error) {
 	}
 
 	e := echo.New()
+	e.Binder = &requestBinder{Binder: e.Binder, l: t.config.Logger}
 
 	e.Use(cors.Middleware(t.config))
 
@@ -306,7 +331,7 @@ func (t *APIServer) getCoreEchoService() (*echo.Echo, error) {
 		return nil, err
 	}
 
-	service := newAPIService(t.config)
+	service := newAPIService(t.config, t.usage)
 
 	myStrictApiHandler := gen.NewStrictHandler(service)
 
@@ -807,6 +832,22 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 		return endpoint, endpoint.TenantID.String(), nil
 	})
 
+	populatorMW.RegisterGetter("v1-sandbox-provider", func(config *server.ServerConfig, parentId, id string) (result interface{}, uniqueParentId string, err error) {
+		idUuid, err := uuid.Parse(id)
+
+		if err != nil {
+			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid sandbox provider id")
+		}
+
+		provider, err := t.config.V1.Sandbox().GetProviderById(context.Background(), idUuid)
+
+		if err != nil {
+			return nil, "", err
+		}
+
+		return provider, provider.TenantID.String(), nil
+	})
+
 	authnMW := authn.NewAuthN(t.config)
 	authzMW, err := authz.NewAuthZ(t.config)
 	if err != nil {
@@ -822,6 +863,11 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 	mw.Use(populatorMW.Middleware)
 	mw.Use(authnMW.Middleware)
 	mw.Use(authzMW.Middleware)
+	// Must stay after authn and authz: only requests authorized for the tenant may consume its bucket.
+	mw.Use(ratelimit.NewTaskStatsMiddleware(
+		rate.Limit(t.config.Runtime.TaskStatsRateLimit),
+		t.config.Runtime.TaskStatsRateLimitBurst,
+	))
 	for _, m := range t.additionalMiddlewares {
 		mw.Use(m)
 	}

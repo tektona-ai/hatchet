@@ -18,6 +18,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
@@ -165,6 +166,14 @@ type WorkerRepository interface {
 	// the per-worker counts.
 	CountOperatorWorkerActions(ctx context.Context, tenantId uuid.UUID, operatorId uuid.UUID) (int64, error)
 
+	// ReleaseDeadOperatorWorkers unlinks the actions of every worker of the operator, other than
+	// keepWorkerId, that no longer serves it: inactive, or on a dispatcher that is inactive or
+	// stopped heartbeating. Their links would otherwise count against the operator's budget until
+	// the workers are cleaned up. They are marked inactive too, so a dispatcher whose heartbeat
+	// only lagged stops holding the operator instead of keeping it through a worker with no
+	// actions left. It returns how many links it removed.
+	ReleaseDeadOperatorWorkers(ctx context.Context, tenantId, operatorId, keepWorkerId uuid.UUID) (int64, error)
+
 	// UpdateWorker updates a worker for a given tenant.
 	UpdateWorker(ctx context.Context, tenantId uuid.UUID, workerId uuid.UUID, opts *UpdateWorkerOpts) (*sqlcv1.Worker, error)
 
@@ -246,10 +255,7 @@ func (w *workerRepository) ListWorkers(ctx context.Context, tenantId uuid.UUID, 
 	}
 
 	if opts.Assignable != nil {
-		queryParams.Assignable = pgtype.Bool{
-			Bool:  *opts.Assignable,
-			Valid: true,
-		}
+		queryParams.Assignable = opts.Assignable
 		countParams.Assignable = queryParams.Assignable
 	}
 
@@ -259,10 +265,7 @@ func (w *workerRepository) ListWorkers(ctx context.Context, tenantId uuid.UUID, 
 	}
 
 	if opts.IncludeOperators != nil {
-		queryParams.IncludeOperators = pgtype.Bool{
-			Bool:  *opts.IncludeOperators,
-			Valid: true,
-		}
+		queryParams.IncludeOperators = opts.IncludeOperators
 		countParams.IncludeOperators = queryParams.IncludeOperators
 	}
 
@@ -632,21 +635,14 @@ func hashActions(actions []string) []byte {
 // workerSDKFromContract maps the SDK reported by a worker at registration to the "Worker"."language"
 // column value.
 func workerSDKFromContract(sdk contracts.SDKS) (sqlcv1.NullWorkerSDKS, error) {
-	var language sqlcv1.WorkerSDKS
+	// UNKNOWN is a valid column value but not something a worker may register as
+	if sdk == contracts.SDKS_UNKNOWN {
+		return sqlcv1.NullWorkerSDKS{}, fmt.Errorf("invalid sdk: %s", sdk)
+	}
 
-	switch sdk {
-	case contracts.SDKS_GO:
-		language = sqlcv1.WorkerSDKSGO
-	case contracts.SDKS_PYTHON:
-		language = sqlcv1.WorkerSDKSPYTHON
-	case contracts.SDKS_TYPESCRIPT:
-		language = sqlcv1.WorkerSDKSTYPESCRIPT
-	case contracts.SDKS_RUBY:
-		language = sqlcv1.WorkerSDKSRUBY
-	case contracts.SDKS_UNKNOWN:
-		return sqlcv1.NullWorkerSDKS{}, fmt.Errorf("invalid sdk: %s", sdk)
-	default:
-		return sqlcv1.NullWorkerSDKS{}, fmt.Errorf("invalid sdk: %s", sdk)
+	language, err := enums.FromProto[sqlcv1.WorkerSDKS](sdk)
+	if err != nil {
+		return sqlcv1.NullWorkerSDKS{}, fmt.Errorf("invalid sdk: %w", err)
 	}
 
 	return sqlcv1.NullWorkerSDKS{
@@ -682,13 +678,13 @@ func (w *workerRepository) CreateNewWorker(ctx context.Context, tenantId uuid.UU
 	if !opts.IsExemptFromLimits {
 		var preWorker, preWorkerSlot func() error
 
-		preWorker, postWorker = w.m.Meter(ctx, nil, sqlcv1.LimitResourceWORKER, tenantId, 1)
+		preWorker, postWorker = w.m.Meter(ctx, nil, enums.LimitResourceWORKER, tenantId, 1)
 
 		if err := preWorker(); err != nil {
 			return nil, err
 		}
 
-		preWorkerSlot, postWorkerSlot = w.m.Meter(ctx, nil, sqlcv1.LimitResourceWORKERSLOT, tenantId, slots)
+		preWorkerSlot, postWorkerSlot = w.m.Meter(ctx, nil, enums.LimitResourceWORKERSLOT, tenantId, slots)
 
 		if err := preWorkerSlot(); err != nil {
 			return nil, err
@@ -718,10 +714,8 @@ func (w *workerRepository) CreateNewWorker(ctx context.Context, tenantId uuid.UU
 	}
 
 	// Default to self hosted
-	createParams.Type = sqlcv1.NullWorkerType{
-		WorkerType: sqlcv1.WorkerTypeSELFHOSTED,
-		Valid:      true,
-	}
+	selfHosted := enums.WorkerTypeSELFHOSTED
+	createParams.Type = &selfHosted
 
 	if opts.RuntimeInfo != nil {
 		if opts.RuntimeInfo.SdkVersion != nil {
@@ -852,6 +846,15 @@ func (e *ActionBudgetError) Error() string {
 
 func (e *ActionBudgetError) Unwrap() error { return ErrWorkerActionBudgetExceeded }
 
+// actionBudgetAlertNumerator and actionBudgetAlertDenominator set the share of the action
+// budget past which an accepted delta logs an error: 70%. A refused delta is the operator
+// already broken, so the alert has to fire on the way there, while there is time to raise the
+// cap or shrink the catalog.
+const (
+	actionBudgetAlertNumerator   = 7
+	actionBudgetAlertDenominator = 10
+)
+
 func (w *workerRepository) ApplyWorkerActionsDelta(ctx context.Context, tenantId uuid.UUID, workerId uuid.UUID, add, remove []string, maxOperatorLinks int64) (int, int, error) {
 	db := w.pool.ForTenant(tenantId)
 
@@ -920,6 +923,16 @@ func (w *workerRepository) ApplyWorkerActionsDelta(ctx context.Context, tenantId
 
 		if linked > maxOperatorLinks {
 			return 0, 0, &ActionBudgetError{OperatorId: *operatorId, Linked: linked, Limit: maxOperatorLinks}
+		}
+
+		if linked*actionBudgetAlertDenominator >= maxOperatorLinks*actionBudgetAlertNumerator {
+			w.l.Error().Ctx(ctx).
+				Str("tenant_id", tenantId.String()).
+				Str("operator_id", operatorId.String()).
+				Str("worker_id", workerId.String()).
+				Int64("linked", linked).
+				Int64("limit", maxOperatorLinks).
+				Msg("operator action links are over 70% of the action budget")
 		}
 	}
 
@@ -1019,6 +1032,47 @@ func (w *workerRepository) unlinkActions(ctx context.Context, tx pgx.Tx, tenantI
 	}
 
 	return len(unlinked), nil
+}
+
+func (w *workerRepository) ReleaseDeadOperatorWorkers(ctx context.Context, tenantId, operatorId, keepWorkerId uuid.UUID) (int64, error) {
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, w.pool.ForTenant(tenantId), w.l)
+
+	if err != nil {
+		return 0, err
+	}
+
+	defer rollback()
+
+	// the row locks are taken in a statement of their own, so the release reads every link a
+	// delta committed while this waited for them
+	workerIds, err := w.queries.LockDeadOperatorWorkers(ctx, tx, sqlcv1.LockDeadOperatorWorkersParams{
+		Tenantid:     tenantId,
+		Operatorid:   operatorId,
+		Keepworkerid: keepWorkerId,
+	})
+
+	if err != nil {
+		return 0, fmt.Errorf("could not lock the operator's dead workers: %w", err)
+	}
+
+	if len(workerIds) == 0 {
+		return 0, nil
+	}
+
+	released, err := w.queries.ReleaseWorkers(ctx, tx, sqlcv1.ReleaseWorkersParams{
+		Workerids: workerIds,
+		Tenantid:  tenantId,
+	})
+
+	if err != nil {
+		return 0, fmt.Errorf("could not release the operator's dead workers: %w", err)
+	}
+
+	if err := commit(ctx); err != nil {
+		return 0, err
+	}
+
+	return released, nil
 }
 
 func (w *workerRepository) CountOperatorWorkerActions(ctx context.Context, tenantId uuid.UUID, operatorId uuid.UUID) (int64, error) {
@@ -1196,12 +1250,7 @@ func (w *workerRepository) UpdateWorker(ctx context.Context, tenantId uuid.UUID,
 		updateParams.DispatcherId = &parsed
 	}
 
-	if opts.IsPaused != nil {
-		updateParams.IsPaused = pgtype.Bool{
-			Bool:  *opts.IsPaused,
-			Valid: true,
-		}
-	}
+	updateParams.IsPaused = opts.IsPaused
 
 	worker, err := w.queries.UpdateWorker(ctx, tx, updateParams)
 
@@ -1346,7 +1395,7 @@ func (w *workerRepository) PauseWorkerForListener(ctx context.Context, tenantId 
 	if _, err := w.queries.UpdateWorker(ctx, db, sqlcv1.UpdateWorkerParams{
 		ID:                workerId,
 		Tenantid:          tenantId,
-		IsPaused:          pgtype.Bool{Bool: paused, Valid: true},
+		IsPaused:          &paused,
 		ListenerSessionId: &sessionId,
 	}); err != nil {
 		return fmt.Errorf("could not set paused=%t on worker %s for listener session %s: %w", paused, workerId, sessionId, err)

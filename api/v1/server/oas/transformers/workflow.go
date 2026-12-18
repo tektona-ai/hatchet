@@ -24,7 +24,7 @@ func ToWorkflow(
 		TenantId: workflow.TenantId.String(),
 	}
 
-	res.IsPaused = &workflow.IsPaused.Bool
+	res.IsPaused = new(workflow.IsPaused)
 
 	res.Description = &workflow.Description.String
 
@@ -161,7 +161,7 @@ func ToV1Concurrency(workflowConcurrencies []*sqlcv1.ListWorkflowConcurrencyByVe
 			Expression:     c.Expression,
 			LimitStrategy:  gen.ConcurrencyLimitStrategy(c.Strategy),
 			MaxRuns:        c.MaxConcurrency,
-			Scope:          gen.ConcurrencyScopeTASK,
+			Scope:          gen.TASK,
 		})
 	}
 
@@ -170,7 +170,7 @@ func ToV1Concurrency(workflowConcurrencies []*sqlcv1.ListWorkflowConcurrencyByVe
 			Expression:    wc.Expression,
 			LimitStrategy: gen.ConcurrencyLimitStrategy(wc.LimitStrategy),
 			MaxRuns:       wc.MaxRuns,
-			Scope:         gen.ConcurrencyScopeWORKFLOW,
+			Scope:         gen.WORKFLOW,
 		})
 	}
 
@@ -241,18 +241,10 @@ func ToWorkflowFromSQLC(row *sqlcv1.Workflow) *gen.Workflow {
 		Metadata:    *toAPIMetadata(row.ID, row.CreatedAt.Time, row.UpdatedAt.Time),
 		Name:        row.Name,
 		Description: &row.Description.String,
-		IsPaused:    &row.IsPaused.Bool,
-	}
+		IsPaused:    new(row.IsPaused),
 
-	if row.PausedWorkflowCronRunQueueBehavior.Valid {
-		behavior := gen.WorkflowPauseScheduledCronRunQueueBehavior(string(row.PausedWorkflowCronRunQueueBehavior.WorkflowPauseQueueBehavior))
-		res.PausedWorkflowCronRunQueueBehavior = &behavior
-	}
-
-	if row.PausedWorkflowScheduledRunQueueBehavior.Valid {
-		behavior := gen.WorkflowPauseScheduledCronRunQueueBehavior(string(row.PausedWorkflowScheduledRunQueueBehavior.WorkflowPauseQueueBehavior))
-		res.PausedWorkflowScheduledRunQueueBehavior = &behavior
-
+		PausedWorkflowCronRunQueueBehavior:      row.PausedWorkflowCronRunQueueBehavior,
+		PausedWorkflowScheduledRunQueueBehavior: row.PausedWorkflowScheduledRunQueueBehavior,
 	}
 
 	return res

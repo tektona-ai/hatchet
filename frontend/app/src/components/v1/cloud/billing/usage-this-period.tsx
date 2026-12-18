@@ -1,8 +1,12 @@
-import { UpgradeGate, UpgradeGateDialog } from './upgrade-gate-dialog';
+import type { UpgradeGate } from './upgrade-gate-dialog';
+import { UpgradeGateDialog } from './upgrade-gate-dialog';
 import {
   dailyMeterSeverity,
   formatObservedUsage,
   formatTimeUntil,
+  formatBytes,
+  formatUsageValue,
+  isByteUsageFeature,
   meterPercent,
   nextRefillAt,
   selectDailyMeters,
@@ -11,12 +15,15 @@ import {
   sumUsageSeries,
   tenantUsageChart,
   tenantUsageColor,
-  type TenantChartPoint,
-  type TenantChartSeries,
-  type DailyMeter,
-  type UsageDisplayRow,
-  type UsageRangePreset,
-  type UsageSeverity,
+  usageMetric,
+} from './usage-features';
+import type {
+  TenantChartPoint,
+  TenantChartSeries,
+  DailyMeter,
+  UsageDisplayRow,
+  UsageRangePreset,
+  UsageSeverity,
 } from './usage-features';
 import {
   setupCardDialogClassName,
@@ -35,8 +42,8 @@ import {
   ChartContainer,
   ChartTooltip,
   ChartTooltipContent,
-  type ChartConfig,
 } from '@/components/v1/ui/chart';
+import type { ChartConfig } from '@/components/v1/ui/chart';
 import {
   Dialog,
   DialogContent,
@@ -60,7 +67,7 @@ import {
 import useControlPlane from '@/hooks/use-control-plane';
 import { useOrganizationEntitlements } from '@/hooks/use-organization-entitlements';
 import { queries } from '@/lib/api';
-import {
+import type {
   OrganizationUsageFeature,
   SubscriptionPlan,
 } from '@/lib/api/generated/control-plane/data-contracts';
@@ -68,7 +75,7 @@ import { cn } from '@/lib/utils';
 import { ArrowUpCircleIcon } from '@heroicons/react/24/outline';
 import { useQuery } from '@tanstack/react-query';
 import { format } from 'date-fns';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -80,7 +87,12 @@ import {
   YAxis,
 } from 'recharts';
 
-const GRAPHABLE_FEATURES = new Set(['task_runs', 'events']);
+const GRAPHABLE_FEATURES = new Set([
+  'task_runs',
+  'events',
+  'stream_published_bytes',
+  'stream_delivered_bytes',
+]);
 const INVENTORY_FEATURES = new Set(['crons', 'scheduled_runs', 'webhooks']);
 
 type RangePreset = UsageRangePreset;
@@ -146,7 +158,7 @@ function formatUsageLabel(feature: OrganizationUsageFeature) {
 }
 
 function formatPeriodCount(feature: OrganizationUsageFeature) {
-  return `${formatUsageCount(feature.usage)} this period`;
+  return `${formatUsageValue(feature.featureId, feature.usage)} this period`;
 }
 
 function formatDailyMeterValue(meter: DailyMeter) {
@@ -249,13 +261,6 @@ function sumLoadedCount(
   return tenants.reduce((sum, tenant) => sum + (tenant[key] ?? 0), 0);
 }
 
-function metricValue(
-  featureId: string,
-  point: { taskRuns: number; events: number },
-) {
-  return featureId === 'events' ? point.events : point.taskRuns;
-}
-
 function inventoryCountKey(featureId: string) {
   switch (featureId) {
     case 'crons':
@@ -272,9 +277,11 @@ function inventoryCountKey(featureId: string) {
 function TenantUsageChart({
   points,
   series,
+  bytes,
 }: {
   points: TenantChartPoint[];
   series: TenantChartSeries[];
+  bytes: boolean;
 }) {
   const config: ChartConfig = Object.fromEntries(
     series.map((item) => [
@@ -308,6 +315,9 @@ function TenantUsageChart({
           axisLine={false}
           tickMargin={8}
           width={60}
+          tickFormatter={
+            bytes ? (value: number) => formatBytes(value) : undefined
+          }
           style={{ fontSize: '10px', userSelect: 'none' }}
         />
         <ChartTooltip
@@ -382,7 +392,7 @@ function UsageMeter({
   const { feature, dailyMeter, showPeriodAsCount, countOnly } = row;
   const periodCount =
     observedUsage !== undefined
-      ? formatObservedUsage(observedUsage, rangePreset)
+      ? formatObservedUsage(observedUsage, rangePreset, feature.featureId)
       : formatPeriodCount(feature);
   const percent = dailyMeter
     ? meterPercent(dailyMeter)
@@ -532,9 +542,11 @@ export function UsageThisPeriod({
     enabled: isControlPlaneEnabled && canBill && !!organizationId,
   });
 
-  useEffect(() => {
+  // Single-tenant usage only lists that tenant, so the options keep the list
+  // last seen while "all" was selected.
+  const allTenantOptions = useMemo(() => {
     if (tenantId !== 'all') {
-      return;
+      return undefined;
     }
 
     const fromLimits = (resourceLimits.data?.tenants ?? []).map((tenant) => ({
@@ -542,19 +554,16 @@ export function UsageThisPeriod({
       tenantName: tenant.tenantName,
     }));
     if (fromLimits.length > 0) {
-      setTenantOptions(fromLimits);
-      return;
+      return fromLimits;
     }
-    if (!timeseries.data?.tenants) {
-      return;
-    }
-    setTenantOptions(
-      timeseries.data.tenants.map((tenant) => ({
-        tenantId: tenant.tenantId,
-        tenantName: tenant.tenantName,
-      })),
-    );
+    return timeseries.data?.tenants?.map((tenant) => ({
+      tenantId: tenant.tenantId,
+      tenantName: tenant.tenantName,
+    }));
   }, [resourceLimits.data?.tenants, tenantId, timeseries.data?.tenants]);
+  if (allTenantOptions && allTenantOptions !== tenantOptions) {
+    setTenantOptions(allTenantOptions);
+  }
 
   const rows = useMemo(() => {
     const shardTenants = timeseries.data?.tenants ?? [];
@@ -565,6 +574,16 @@ export function UsageThisPeriod({
         ),
         events: sumUsageSeries(
           (timeseries.data?.series ?? []).map((point) => point.events),
+        ),
+        streamPublishedBytes: sumUsageSeries(
+          (timeseries.data?.series ?? []).map(
+            (point) => point.streamPublishedBytes ?? 0,
+          ),
+        ),
+        streamDeliveredBytes: sumUsageSeries(
+          (timeseries.data?.series ?? []).map(
+            (point) => point.streamDeliveredBytes ?? 0,
+          ),
         ),
         crons: sumLoadedCount(shardTenants, 'crons'),
         scheduledRuns: sumLoadedCount(shardTenants, 'scheduledRuns'),
@@ -594,6 +613,12 @@ export function UsageThisPeriod({
     return {
       task_runs: series.map((point) => point.taskRuns),
       events: series.map((point) => point.events),
+      stream_published_bytes: series.map(
+        (point) => point.streamPublishedBytes ?? 0,
+      ),
+      stream_delivered_bytes: series.map(
+        (point) => point.streamDeliveredBytes ?? 0,
+      ),
     };
   }, [timeseries.data?.series]);
 
@@ -601,7 +626,7 @@ export function UsageThisPeriod({
     () =>
       (timeseries.data?.series ?? []).map((point) => ({
         date: `${point.date}T00:00:00.000Z`,
-        usage: metricValue(detailFeatureId ?? 'task_runs', point),
+        usage: usageMetric(detailFeatureId ?? 'task_runs', point),
       })),
     [detailFeatureId, timeseries.data?.series],
   );
@@ -617,7 +642,7 @@ export function UsageThisPeriod({
   );
   const tenantRows = timeseries.data?.tenants ?? [];
   const tenantTotal = tenantRows.reduce(
-    (sum, tenant) => sum + metricValue(detailFeatureId ?? 'task_runs', tenant),
+    (sum, tenant) => sum + usageMetric(detailFeatureId ?? 'task_runs', tenant),
     0,
   );
   const inventoryKey = inventoryCountKey(detailFeatureId ?? '');
@@ -811,7 +836,12 @@ export function UsageThisPeriod({
                   )
                     ? ` · ${formatRangeLabel(range.start.toISOString(), range.end.toISOString())}`
                     : ''}
-                  . Total {formatUsageCount(tenantChart?.total ?? chartTotal)}.
+                  . Total{' '}
+                  {formatUsageValue(
+                    detailFeatureId ?? 'task_runs',
+                    tenantChart?.total ?? chartTotal,
+                  )}
+                  .
                 </DialogDescription>
               )
             }
@@ -869,6 +899,7 @@ export function UsageThisPeriod({
               <TenantUsageChart
                 points={tenantChart.points}
                 series={tenantChart.series}
+                bytes={isByteUsageFeature(detailFeatureId ?? '')}
               />
             ) : (
               <ZoomableChart<'usage'>
@@ -887,7 +918,7 @@ export function UsageThisPeriod({
                 </p>
                 <div className="divide-y divide-border/40">
                   {tenantRows.map((tenant) => {
-                    const value = metricValue(
+                    const value = usageMetric(
                       detailFeatureId ?? 'task_runs',
                       tenant,
                     );
@@ -930,7 +961,10 @@ export function UsageThisPeriod({
                           </div>
                         </div>
                         <p className="shrink-0 whitespace-nowrap text-sm tabular-nums text-muted-foreground">
-                          {formatUsageCount(value)}
+                          {formatUsageValue(
+                            detailFeatureId ?? 'task_runs',
+                            value,
+                          )}
                           {tenantTotal > 0 ? ` · ${percent.toFixed(1)}%` : ''}
                         </p>
                       </button>

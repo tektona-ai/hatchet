@@ -1,16 +1,12 @@
 import { parseLogQuery } from '@/components/v1/cloud/logging/log-search/parser';
 import { LOG_LEVEL_TO_API } from '@/components/v1/cloud/logging/log-search/types';
-import { LogLine } from '@/components/v1/cloud/logging/log-search/use-logs';
+import type { LogLine } from '@/components/v1/cloud/logging/log-search/use-logs';
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useRetentionGate } from '@/hooks/use-retention-gate';
 import { useTenantDetails } from '@/hooks/use-tenant';
-import {
-  V1LogLine,
-  V1LogLineOrderByDirection,
-  V1LogsPointMetric,
-  queries,
-} from '@/lib/api';
+import type { V1LogLine, V1LogsPointMetric } from '@/lib/api';
+import { V1LogLineOrderByDirection, queries } from '@/lib/api';
 import api, { SELF_HOSTED_LIST_TIMEOUT_MS } from '@/lib/api/api';
 import { useSearchParams } from '@/lib/router-helpers';
 import {
@@ -19,8 +15,10 @@ import {
   isBeforeRetention,
   isTimeWindowOutsideRetention,
   largestAllowedTimeWindow,
-  type TimeWindowPreset,
+  TIME_WINDOW_HOURS,
+  TIME_WINDOW_PRESETS,
 } from '@/lib/utils/retention';
+import type { TimeWindowPreset } from '@/lib/utils/retention';
 import { appRoutes } from '@/router';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
@@ -35,7 +33,7 @@ export type TimeWindow = TimeWindowPreset;
 
 const filterSchema = z.object({
   q: z.string().optional(),
-  tw: z.enum(['1h', '6h', '1d', '7d']).default('1d'),
+  tw: z.enum(TIME_WINDOW_PRESETS).default('1d'),
   // custom time range set by chart drag; overrides tw when present
   since: z.string().optional(),
   until: z.string().optional(),
@@ -44,8 +42,9 @@ const filterSchema = z.object({
 type FilterState = z.infer<typeof filterSchema>;
 
 function getSinceFromTimeWindow(tw: TimeWindow): string {
-  const hours = { '1h': 1, '6h': 6, '1d': 24, '7d': 168 }[tw];
-  return new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+  return new Date(
+    Date.now() - TIME_WINDOW_HOURS[tw] * 60 * 60 * 1000,
+  ).toISOString();
 }
 
 function logKey(log: LogLine): string {
@@ -169,14 +168,14 @@ export function useTenantLogs() {
         );
         setFetchTimedOut(false);
         return response.data;
-      } catch (e) {
-        if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+      } catch (error) {
+        if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
           setFetchTimedOut(true);
           return { rows: [] };
         }
 
         setFetchTimedOut(false);
-        throw e;
+        throw error;
       }
     },
     initialPageParam: undefined as string | undefined,
@@ -185,7 +184,7 @@ export function useTenantLogs() {
       if (rows.length < LOGS_PER_PAGE) {
         return undefined;
       }
-      return rows[rows.length - 1].createdAt;
+      return rows.at(-1)?.createdAt;
     },
     refetchInterval,
     enabled: !!tenantId,
@@ -208,7 +207,7 @@ export function useTenantLogs() {
 
   const fetchOlderLogs = useCallback(() => {
     if (logsQuery.hasNextPage && !logsQuery.isFetchingNextPage) {
-      logsQuery.fetchNextPage();
+      void logsQuery.fetchNextPage();
     }
   }, [logsQuery]);
 

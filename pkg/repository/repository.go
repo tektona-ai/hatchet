@@ -19,6 +19,7 @@ type TaskOperationLimits struct {
 	RetryQueueLimit      int
 	DurableSleepLimit    int
 	ReassignUnackedTasks bool
+	ChildRunDirectSpawn  bool
 }
 
 type Repository interface {
@@ -46,6 +47,7 @@ type Repository interface {
 	ConcurrencyOverview() ConcurrencyOverviewRepository
 	Operators() OperatorRepository
 	Serverless() ServerlessRepository
+	Sandbox() SandboxRepository
 	Webhooks() WebhookRepository
 	Idempotency() IdempotencyRepository
 	IntervalSettings() IntervalSettingsRepository
@@ -85,6 +87,7 @@ type repositoryImpl struct {
 	concurrencyOverview ConcurrencyOverviewRepository
 	operators           OperatorRepository
 	serverless          ServerlessRepository
+	sandbox             SandboxRepository
 	webhooks            WebhookRepository
 	payloadStore        PayloadStoreRepository
 	idempotency         IdempotencyRepository
@@ -120,16 +123,18 @@ func NewRepository(
 ) (Repository, func() error) {
 	v := validator.NewDefaultValidator()
 
-	shared, cleanupShared := newSharedRepository(pool, ddlPool, v, l, payloadStoreOpts, tenantLimitConfig, enforceLimits, cacheDuration, taskLimits.ReassignUnackedTasks)
+	shared, cleanupShared := newSharedRepository(pool, ddlPool, v, l, payloadStoreOpts, tenantLimitConfig, enforceLimits, cacheDuration, taskLimits.ReassignUnackedTasks, taskLimits.ChildRunDirectSpawn)
 
 	mq, cleanupMq := newMessageQueueRepository(shared)
 
 	concurrencyOverview, cleanupConcurrencyOverview := newConcurrencyOverviewRepository(shared)
 
+	durableEvents, cleanupDurableEvents := newDurableEventsRepository(shared, durableEventBufferOpts)
+
 	impl := &repositoryImpl{
 		apiToken:            newAPITokenRepository(shared, cacheDuration),
 		dispatcher:          newDispatcherRepository(shared),
-		durableEvents:       newDurableEventsRepository(shared, durableEventBufferOpts),
+		durableEvents:       durableEvents,
 		health:              newHealthRepository(shared),
 		messageQueue:        mq,
 		rateLimit:           newRateLimitRepository(shared),
@@ -137,7 +142,7 @@ func NewRepository(
 		tasks:               newTaskRepository(shared, taskRetentionPeriod, maxInternalRetryCount, taskLimits.TimeoutLimit, taskLimits.ReassignLimit, taskLimits.RetryQueueLimit, taskLimits.DurableSleepLimit),
 		scheduler:           newSchedulerRepository(shared),
 		matches:             newMatchRepository(shared),
-		olap:                newOLAPRepository(shared, olapRetentionPeriod, true, true, statusUpdateBatchSizeLimits),
+		olap:                newOLAPRepository(shared, olapRetentionPeriod, statusUpdateBatchSizeLimits, true),
 		logs:                newLogLineRepository(shared),
 		streams:             newStreamsRepository(shared),
 		workers:             newWorkerRepository(shared),
@@ -147,6 +152,7 @@ func NewRepository(
 		concurrencyOverview: concurrencyOverview,
 		operators:           newOperatorRepository(shared),
 		serverless:          newServerlessRepository(shared),
+		sandbox:             newSandboxRepository(shared),
 		webhooks:            newWebhookRepository(shared),
 		payloadStore:        shared.payloadStore,
 		idempotency:         newIdempotencyRepository(shared),
@@ -157,7 +163,7 @@ func NewRepository(
 		sns:                 newSNSRepository(shared),
 		tenantInvite:        newTenantInviteRepository(shared),
 		tenantLimit:         shared.m,
-		tenantEntitlement:   newTenantEntitlementRepository(shared),
+		tenantEntitlement:   shared.entitlements,
 		tenantAlerting:      newTenantAlertingRepository(shared, cacheDuration),
 		tenant:              newTenantRepository(shared, cacheDuration),
 		user:                newUserRepository(shared),
@@ -170,6 +176,8 @@ func NewRepository(
 		var multiErr error
 
 		cleanupConcurrencyOverview()
+
+		cleanupDurableEvents()
 
 		if err := cleanupMq(); err != nil {
 			multiErr = fmt.Errorf("failed to cleanup message queue repository: %w", err)
@@ -277,6 +285,10 @@ func (r *repositoryImpl) Operators() OperatorRepository {
 
 func (r *repositoryImpl) Serverless() ServerlessRepository {
 	return r.serverless
+}
+
+func (r *repositoryImpl) Sandbox() SandboxRepository {
+	return r.sandbox
 }
 
 func (r *repositoryImpl) Webhooks() WebhookRepository {

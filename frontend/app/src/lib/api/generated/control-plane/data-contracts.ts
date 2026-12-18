@@ -191,6 +191,36 @@ import type { UserChangePasswordRequest } from '@/lib/api/generated/data-contrac
 
 import type { UserRegisterRequest } from '@/lib/api/generated/data-contracts';
 
+export interface MagicLinkRequest {
+  /**
+   * The email address that should receive a one-time login link.
+   * @format email
+   */
+  email: string;
+}
+
+export interface MagicLinkConfirmRequest {
+  /**
+   * The single-use login token from the email link.
+   * @minLength 1
+   * @maxLength 512
+   */
+  token: string;
+}
+
+export interface MagicLinkAccepted {
+  /**
+   * Always true. The response does not reveal whether an account exists or whether an email was sent.
+   * @example true
+   */
+  accepted: boolean;
+  /**
+   * Seconds to wait before requesting another link for the same address. The same value is returned for every request.
+   * @example 60
+   */
+  resendCooldownSeconds: number;
+}
+
 export interface Organization {
   metadata: APIResourceMeta;
   /** Name of the organization */
@@ -275,6 +305,8 @@ export interface OrganizationMember {
    * @format email
    */
   email: string;
+  /** Whether the member has at least one MFA method. Only returned to organization owners. */
+  mfaEnabled?: boolean;
 }
 
 export interface OrganizationMemberList {
@@ -523,6 +555,20 @@ import type { TenantMemberList } from '@/lib/api/generated/data-contracts';
 
 import type { UpdateTenantMemberRequest } from '@/lib/api/generated/data-contracts';
 
+export interface UpdateTenantNameRequest {
+  /**
+   * Display name for the tenant. The slug is unchanged.
+   * @minLength 1
+   * @maxLength 255
+   */
+  name: string;
+}
+
+export interface TenantName {
+  /** The tenant display name after the rename. */
+  name: string;
+}
+
 import type { TenantInvite } from '@/lib/api/generated/data-contracts';
 
 import type { TenantInviteList } from '@/lib/api/generated/data-contracts';
@@ -553,6 +599,8 @@ export interface APIToken {
   metadata: APIResourceMeta;
   /** The name of the API token */
   name: string;
+  /** Whether the token is limited to viewer access over REST and cannot use gRPC */
+  readOnly: boolean;
   /**
    * The timestamp at which the token expires
    * @format date-time
@@ -570,6 +618,8 @@ export interface CreateTenantAPITokenRequest {
   name: string;
   /** The duration for which the token should be valid (e.g., "30d", "90d") */
   expiresIn?: string;
+  /** Limit the token to viewer access over REST and deny all gRPC calls. Defaults to false. */
+  readOnly?: boolean;
 }
 
 export interface CreateTenantAPITokenResponse {
@@ -1017,6 +1067,16 @@ export interface OrganizationUsageTimeseriesPoint {
    * @format int64
    */
   events: number;
+  /**
+   * Payload bytes of durable stream messages stored on this day.
+   * @format int64
+   */
+  streamPublishedBytes: number;
+  /**
+   * Payload bytes of durable stream messages sent to subscribers on this day, once per subscriber.
+   * @format int64
+   */
+  streamDeliveredBytes: number;
 }
 
 export interface OrganizationUsageTimeseriesTenant {
@@ -1039,6 +1099,16 @@ export interface OrganizationUsageTimeseriesTenant {
    * @format int64
    */
   events: number;
+  /**
+   * Payload bytes of durable stream messages this tenant stored in the requested window.
+   * @format int64
+   */
+  streamPublishedBytes: number;
+  /**
+   * Payload bytes of durable stream messages sent to this tenant's subscribers in the requested window.
+   * @format int64
+   */
+  streamDeliveredBytes: number;
   /**
    * Live cron count on the shard. Omitted when the shard count could not be loaded.
    * @format int64

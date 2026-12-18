@@ -77,12 +77,15 @@ import {
   TenantMemberList,
   TenantQueueMetrics,
   TenantResourcePolicy,
+  TenantRoleList,
   TenantStepRunQueueMetrics,
+  TokenCapabilityList,
   TriggerRunResult,
   TriggerWorkflowRunRequest,
   UpdateCronWorkflowTriggerRequest,
   UpdateScheduledWorkflowRunRequest,
   UpdateTenantAlertEmailGroupRequest,
+  UpdateTenantEntitlementsRequest,
   UpdateTenantInviteRequest,
   UpdateTenantMemberRequest,
   UpdateTenantRequest,
@@ -102,7 +105,9 @@ import {
   V1ConcurrencyKeyList,
   V1ConcurrencyScope,
   V1ConcurrencyStrategyList,
+  V1ConcurrencyTotals,
   V1CreateFilterRequest,
+  V1CreateSandboxProviderRequest,
   V1CreateServerlessEndpointRequest,
   V1CreateWebhookRequest,
   V1DagChildren,
@@ -119,6 +124,9 @@ import {
   V1ReplayedTasks,
   V1RestoreTaskResponse,
   V1RunningFilter,
+  V1SandboxProvider,
+  V1SandboxProviderEventList,
+  V1SandboxProviderList,
   V1ServerlessEndpoint,
   V1ServerlessEndpointEventList,
   V1ServerlessEndpointList,
@@ -133,6 +141,7 @@ import {
   V1TaskTimingList,
   V1TriggerWorkflowRunRequest,
   V1UpdateFilterRequest,
+  V1UpdateSandboxProviderRequest,
   V1UpdateServerlessEndpointRequest,
   V1UpdateWebhookRequest,
   V1Webhook,
@@ -1212,6 +1221,23 @@ export class Api<SecurityDataType = unknown> extends HttpClient<SecurityDataType
       ...params,
     });
   /**
+   * @description Gets the tenant-wide concurrency totals. A run in a chain of strategies holds a slot in each of them, so these are not the sums of the per-strategy counts.
+   *
+   * @tags Concurrency
+   * @name V1ConcurrencyTotalsGet
+   * @summary Get concurrency totals
+   * @request GET:/api/v1/stable/tenants/{tenant}/concurrency/totals
+   * @secure
+   */
+  v1ConcurrencyTotalsGet = (tenant: string, params: RequestParams = {}) =>
+    this.request<V1ConcurrencyTotals, APIErrors>({
+      path: `/api/v1/stable/tenants/${tenant}/concurrency/totals`,
+      method: 'GET',
+      secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
    * @description Lists all filters for a tenant.
    *
    * @tags Filter
@@ -1602,6 +1628,152 @@ export class Api<SecurityDataType = unknown> extends HttpClient<SecurityDataType
       ...params,
     });
   /**
+   * @description List the sandbox providers of the tenant
+   *
+   * @tags Sandbox Provider
+   * @name V1SandboxProviderList
+   * @summary List Sandbox Providers
+   * @request GET:/api/v1/stable/tenants/{tenant}/sandbox/providers
+   * @secure
+   */
+  v1SandboxProviderList = (
+    tenant: string,
+    query?: {
+      /**
+       * The number to skip
+       * @format int64
+       */
+      offset?: number;
+      /**
+       * The number to limit by
+       * @format int64
+       */
+      limit?: number;
+    },
+    params: RequestParams = {}
+  ) =>
+    this.request<V1SandboxProviderList, APIErrors>({
+      path: `/api/v1/stable/tenants/${tenant}/sandbox/providers`,
+      method: 'GET',
+      query: query,
+      secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description Create a sandbox provider for the tenant. Requires the sandbox operator entitlement.
+   *
+   * @tags Sandbox Provider
+   * @name V1SandboxProviderCreate
+   * @summary Create Sandbox Provider
+   * @request POST:/api/v1/stable/tenants/{tenant}/sandbox/providers
+   * @secure
+   */
+  v1SandboxProviderCreate = (
+    tenant: string,
+    data: V1CreateSandboxProviderRequest,
+    params: RequestParams = {}
+  ) =>
+    this.request<V1SandboxProvider, APIErrors>({
+      path: `/api/v1/stable/tenants/${tenant}/sandbox/providers`,
+      method: 'POST',
+      body: data,
+      secure: true,
+      type: ContentType.Json,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description Get a sandbox provider
+   *
+   * @tags Sandbox Provider
+   * @name V1SandboxProviderGet
+   * @summary Get Sandbox Provider
+   * @request GET:/api/v1/stable/sandbox/providers/{v1-sandbox-provider}
+   * @secure
+   */
+  v1SandboxProviderGet = (v1SandboxProvider: string, params: RequestParams = {}) =>
+    this.request<V1SandboxProvider, APIErrors>({
+      path: `/api/v1/stable/sandbox/providers/${v1SandboxProvider}`,
+      method: 'GET',
+      secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description Update a sandbox provider
+   *
+   * @tags Sandbox Provider
+   * @name V1SandboxProviderUpdate
+   * @summary Update Sandbox Provider
+   * @request PATCH:/api/v1/stable/sandbox/providers/{v1-sandbox-provider}
+   * @secure
+   */
+  v1SandboxProviderUpdate = (
+    v1SandboxProvider: string,
+    data: V1UpdateSandboxProviderRequest,
+    params: RequestParams = {}
+  ) =>
+    this.request<V1SandboxProvider, APIErrors>({
+      path: `/api/v1/stable/sandbox/providers/${v1SandboxProvider}`,
+      method: 'PATCH',
+      body: data,
+      secure: true,
+      type: ContentType.Json,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description Delete a sandbox provider and every sandbox and snapshot on it. Machines at the sandbox provider are not touched.
+   *
+   * @tags Sandbox Provider
+   * @name V1SandboxProviderDelete
+   * @summary Delete Sandbox Provider
+   * @request DELETE:/api/v1/stable/sandbox/providers/{v1-sandbox-provider}
+   * @secure
+   */
+  v1SandboxProviderDelete = (v1SandboxProvider: string, params: RequestParams = {}) =>
+    this.request<V1SandboxProvider, APIErrors>({
+      path: `/api/v1/stable/sandbox/providers/${v1SandboxProvider}`,
+      method: 'DELETE',
+      secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description List what the sandbox operator observed about the provider, newest first, within the tenant's retention window.
+   *
+   * @tags Sandbox Provider
+   * @name V1SandboxProviderEventsList
+   * @summary List Sandbox Provider Events
+   * @request GET:/api/v1/stable/sandbox/providers/{v1-sandbox-provider}/events
+   * @secure
+   */
+  v1SandboxProviderEventsList = (
+    v1SandboxProvider: string,
+    query?: {
+      /**
+       * The number of events to return, at most 500. Defaults to 100.
+       * @format int64
+       */
+      limit?: number;
+      /**
+       * Only return events created after this time
+       * @format date-time
+       */
+      since?: string;
+    },
+    params: RequestParams = {}
+  ) =>
+    this.request<V1SandboxProviderEventList, APIErrors>({
+      path: `/api/v1/stable/sandbox/providers/${v1SandboxProvider}/events`,
+      method: 'GET',
+      query: query,
+      secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
    * @description Evaluate a CEL expression against provided input data.
    *
    * @tags CEL
@@ -1921,6 +2093,29 @@ export class Api<SecurityDataType = unknown> extends HttpClient<SecurityDataType
       path: `/api/v1/tenants/${tenant}/entitlements`,
       method: 'GET',
       secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description Updates the tenant's Labs preview opt-ins. Omitted fields are left unchanged. Only tenant owners and admins can call this, and API tokens cannot.
+   *
+   * @tags Tenant
+   * @name TenantEntitlementsUpdate
+   * @summary Update tenant entitlements
+   * @request PATCH:/api/v1/tenants/{tenant}/entitlements
+   * @secure
+   */
+  tenantEntitlementsUpdate = (
+    tenant: string,
+    data: UpdateTenantEntitlementsRequest,
+    params: RequestParams = {}
+  ) =>
+    this.request<TenantEntitlements, APIErrors | APIError>({
+      path: `/api/v1/tenants/${tenant}/entitlements`,
+      method: 'PATCH',
+      body: data,
+      secure: true,
+      type: ContentType.Json,
       format: 'json',
       ...params,
     });
@@ -2334,6 +2529,40 @@ export class Api<SecurityDataType = unknown> extends HttpClient<SecurityDataType
   apiTokenList = (tenant: string, params: RequestParams = {}) =>
     this.request<ListAPITokensResponse, APIErrors>({
       path: `/api/v1/tenants/${tenant}/api-tokens`,
+      method: 'GET',
+      secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description List the capabilities an API token in this tenant can hold, with the bundles that group them
+   *
+   * @tags API Token
+   * @name ApiTokenCapabilityList
+   * @summary List API token capabilities
+   * @request GET:/api/v1/tenants/{tenant}/api-tokens/capabilities
+   * @secure
+   */
+  apiTokenCapabilityList = (tenant: string, params: RequestParams = {}) =>
+    this.request<TokenCapabilityList, APIErrors>({
+      path: `/api/v1/tenants/${tenant}/api-tokens/capabilities`,
+      method: 'GET',
+      secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description List the roles a tenant member can hold, with the operations each allows
+   *
+   * @tags Tenant
+   * @name TenantRoleList
+   * @summary List tenant roles
+   * @request GET:/api/v1/tenants/{tenant}/roles
+   * @secure
+   */
+  tenantRoleList = (tenant: string, params: RequestParams = {}) =>
+    this.request<TenantRoleList, APIErrors>({
+      path: `/api/v1/tenants/${tenant}/roles`,
       method: 'GET',
       secure: true,
       format: 'json',

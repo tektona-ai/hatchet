@@ -16,7 +16,7 @@ func ToV1ConcurrencyStrategy(s *repository.ConcurrencyStrategySummary) gen.V1Con
 		WorkflowId:        s.WorkflowID,
 		WorkflowVersionId: s.WorkflowVersionID,
 		Expression:        s.Expression,
-		LimitStrategy:     gen.V1ConcurrencyLimitStrategy(s.Strategy),
+		LimitStrategy:     s.Strategy,
 		MaxRuns:           s.MaxRuns,
 		MaxRunsExpression: s.MaxRunsExpression,
 		IsDraining:        s.IsDraining,
@@ -70,6 +70,16 @@ func ToV1ConcurrencyStrategyList(strategies []*repository.ConcurrencyStrategySum
 
 	return gen.V1ConcurrencyStrategyList{
 		Rows: rows,
+	}
+}
+
+// ToV1ConcurrencyTotals converts the tenant-wide concurrency totals to the API response.
+func ToV1ConcurrencyTotals(t *repository.ConcurrencyTotals) gen.V1ConcurrencyTotals {
+	return gen.V1ConcurrencyTotals{
+		KeyCount:       t.KeyCount,
+		QueuedKeyCount: t.QueuedKeyCount,
+		RunningCount:   t.RunningCount,
+		QueuedCount:    t.QueuedCount,
 	}
 }
 

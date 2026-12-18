@@ -17,8 +17,10 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/admin/contracts"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task/trigger"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	runtoken "github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/pkg/constants"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	grpcmiddleware "github.com/hatchet-dev/hatchet/pkg/grpc/middleware"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -33,7 +35,7 @@ func (a *AdminServiceImpl) triggerWorkflowV1(ctx context.Context, req *v1contrac
 
 	canCreateTR, trLimit, err := a.repov1.TenantLimit().CanCreate(
 		ctx,
-		sqlcv1.LimitResourceTASKRUN,
+		enums.LimitResourceTASKRUN,
 		tenantId,
 		// NOTE: this isn't actually the number of tasks per workflow run, but we're just checking to see
 		// if we've exceeded the limit
@@ -48,6 +50,12 @@ func (a *AdminServiceImpl) triggerWorkflowV1(ctx context.Context, req *v1contrac
 		return nil, connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("tenant has reached %d%% of its task runs limit", trLimit))
 	}
 
+	authContext, err := runtoken.Authorize(ctx, a.repov1, tenantId, req.Name, req.ParentId != nil || req.ParentTaskRunExternalId != nil)
+
+	if err != nil {
+		return nil, err
+	}
+
 	opt, err := a.newTriggerOpt(ctx, tenantId, req)
 
 	if err != nil {
@@ -56,6 +64,10 @@ func (a *AdminServiceImpl) triggerWorkflowV1(ctx context.Context, req *v1contrac
 		}
 
 		return nil, fmt.Errorf("could not create trigger opt: %w", err)
+	}
+
+	if authContext != nil {
+		opt.AuthContext = authContext
 	}
 
 	if err := v1.ValidateJSONB(opt.Data, "payload"); err != nil {
@@ -96,7 +108,7 @@ func (a *AdminServiceImpl) triggerWorkflowV1(ctx context.Context, req *v1contrac
 			)
 
 			if detailErr != nil {
-				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to build idempotency collision error: %v", detailErr))
+				return nil, fmt.Errorf("failed to build idempotency collision error: %w", detailErr)
 			}
 
 			collisionErr := connect.NewError(connect.CodeAlreadyExists, errors.New("idempotency key collision"))
@@ -111,16 +123,7 @@ func (a *AdminServiceImpl) triggerWorkflowV1(ctx context.Context, req *v1contrac
 		additionalMeta = *req.AdditionalMetadata
 	}
 
-	corrId := datautils.ExtractCorrelationId(additionalMeta)
-
-	if corrId != nil {
-		ctx = context.WithValue(ctx, constants.CorrelationIdKey, *corrId)
-	}
-
-	ctx = context.WithValue(ctx, constants.ResourceIdKey, opt.ExternalId.String())
-	ctx = context.WithValue(ctx, constants.ResourceTypeKey, constants.ResourceTypeWorkflowRun)
-
-	grpcmiddleware.TriggerCallback(ctx)
+	grpcmiddleware.TriggerResourceCallback(ctx, constants.ResourceTypeWorkflowRun, opt.ExternalId.String(), datautils.ExtractCorrelationId(additionalMeta))
 
 	return &contracts.TriggerWorkflowResponse{
 		WorkflowRunId: opt.ExternalId.String(),
@@ -184,13 +187,8 @@ func (a *AdminServiceImpl) bulkTriggerWorkflowV1(ctx context.Context, req *contr
 		if req.Workflows[i].AdditionalMetadata != nil {
 			additionalMeta = *req.Workflows[i].AdditionalMetadata
 		}
-		corrId := datautils.ExtractCorrelationId(additionalMeta)
 
-		ctx = context.WithValue(ctx, constants.CorrelationIdKey, corrId)
-		ctx = context.WithValue(ctx, constants.ResourceIdKey, runId.String())
-		ctx = context.WithValue(ctx, constants.ResourceTypeKey, constants.ResourceTypeWorkflowRun)
-
-		grpcmiddleware.TriggerCallback(ctx)
+		grpcmiddleware.TriggerResourceCallback(ctx, constants.ResourceTypeWorkflowRun, runId.String(), datautils.ExtractCorrelationId(additionalMeta))
 	}
 
 	if len(idempotencyKeyCollisions) > 0 {
@@ -224,7 +222,7 @@ func (a *AdminServiceImpl) bulkTriggerWorkflowV1(ctx context.Context, req *contr
 		)
 
 		if detailErr != nil {
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to build idempotency collision error: %v", detailErr))
+			return nil, fmt.Errorf("failed to build idempotency collision error: %w", detailErr)
 		}
 
 		collisionErr := connect.NewError(connect.CodeAlreadyExists, errors.New("idempotency key collision"))

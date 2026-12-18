@@ -47,6 +47,11 @@ from examples.bug_tests.durable_dag_idempotency_hang.worker import (
 )
 from examples.bug_tests.durable_dag_replay_satisfied_order_gap.worker import replay_gap
 from examples.bug_tests.durable_evict_timeout.worker import evictable_durable
+from examples.bug_tests.durable_replay_child_input_key_order.worker import (
+    durable_replay_child_input_key_order,
+    key_order_child_echoes_input,
+    key_order_child_returns_dict,
+)
 from examples.bug_tests.durable_spawn_index_collision.worker import (
     durable_spawn_index_collision,
     spawn_index_child_a,
@@ -57,6 +62,9 @@ from examples.bug_tests.durable_stream_reconnect_mid_wait.worker import (
 )
 from examples.bug_tests.payload_bug_on_replay.worker import (
     payload_initial_cancel_bug_workflow,
+)
+from examples.bug_tests.root_task_conditions.worker import (
+    root_task_condition_workflows,
 )
 from examples.bug_tests.test_durable_event_wait_scopes.worker import scope_waiter
 from examples.bug_tests.workflow_pause.worker import workflow_pause_concurrency_bug_task
@@ -125,11 +133,17 @@ from examples.dependency_injection.worker import (
     async_task_with_dependencies,
     di_workflow,
     durable_async_task_with_dependencies,
+    failing_task_with_async_transaction,
+    failing_task_with_exception_swallowing_dependency,
+    failing_task_with_sync_transaction,
+    failing_task_with_transaction_entered_before_exception_swallowing_dependency,
     sync_task_with_dependencies,
+    task_with_shared_dependency,
     task_with_type_aliases,
 )
 from examples.dict_input.worker import say_hello_unsafely
 from examples.durable.worker import (
+    child_with_dict_input,
     dag_child_workflow,
     durable_child_key_dedup_replay,
     durable_non_determinism,
@@ -137,6 +151,7 @@ from examples.durable.worker import (
     durable_sleep_event_spawn,
     durable_spawn_dag,
     durable_spawn_many_dags,
+    durable_spawn_with_changed_child_input,
     durable_with_bulk_spawn,
     durable_with_spawn,
     durable_workflow,
@@ -321,12 +336,19 @@ def main() -> None:
             sync_task_with_dependencies,
             durable_async_task_with_dependencies,
             task_with_type_aliases,
+            task_with_shared_dependency,
+            failing_task_with_sync_transaction,
+            failing_task_with_async_transaction,
+            failing_task_with_exception_swallowing_dependency,
+            failing_task_with_transaction_entered_before_exception_swallowing_dependency,
             say_hello,
             say_hello_unsafely,
             serde_workflow,
             durable_spawn_dag,
             dag_child_workflow,
             durable_non_determinism,
+            child_with_dict_input,
+            durable_spawn_with_changed_child_input,
             durable_replay_reset,
             memo_task,
             evictable_sleep,
@@ -357,6 +379,9 @@ def main() -> None:
             child_child_key_bug,
             durable_spawn_index_collision,
             spawn_index_child_a,
+            durable_replay_child_input_key_order,
+            key_order_child_returns_dict,
+            key_order_child_echoes_input,
             spawn_index_child_b,
             durable_child_key_dedup_replay,
             durable_spawn_many_dags,
@@ -384,6 +409,7 @@ def main() -> None:
             callback_ordering_mid,
             callback_ordering_root,
             workflow_pause_concurrency_bug_task,
+            *root_task_condition_workflows,
             rate_limit_pause_task,
             durable_dag_idempotency_hang_bug_repro_wf,
             durable_dag_status_based_idempotency_wf,

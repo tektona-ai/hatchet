@@ -13,7 +13,10 @@ FROM v1_durable_event_log_file lf
 JOIN inputs i ON (lf.durable_task_id, lf.durable_task_inserted_at, lf.tenant_id) = (i.durable_task_id, i.durable_task_inserted_at, i.tenant_id)
 LEFT JOIN v1_durable_event_log_branch_point bp
     ON (bp.durable_task_id, bp.durable_task_inserted_at, bp.tenant_id) = (lf.durable_task_id, lf.durable_task_inserted_at, lf.tenant_id)
+    AND bp.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+    AND bp.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
 WHERE lf.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+    AND lf.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
 ORDER BY lf.durable_task_id, lf.durable_task_inserted_at
 FOR UPDATE OF lf
 ;
@@ -81,6 +84,8 @@ SET
     latest_node_id = GREATEST(lf.latest_node_id, i.node_id)
 FROM inputs i
 WHERE (lf.durable_task_id, lf.durable_task_inserted_at) = (i.durable_task_id, i.durable_task_inserted_at)
+    AND lf.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+    AND lf.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
 ;
 
 -- name: CreateDurableEventLogBranchPoint :exec
@@ -183,7 +188,9 @@ WITH inputs AS (
     WHERE
         e.satisfied_order IS NULL
         AND e.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+        AND e.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
         AND llf.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+        AND llf.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
         AND (durable_task_id, durable_task_inserted_at, branch_id, node_id) IN (
             SELECT durable_task_id, durable_task_inserted_at, branch_id, node_id
             FROM inputs
@@ -196,6 +203,7 @@ WITH inputs AS (
             WHERE bp.durable_task_id = e.durable_task_id
               AND bp.durable_task_inserted_at = e.durable_task_inserted_at
               AND bp.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+              AND bp.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
               AND bp.parent_branch_id = e.branch_id
               AND bp.first_node_id_in_new_branch <= e.node_id
         )
@@ -213,6 +221,8 @@ WITH inputs AS (
       AND e.durable_task_inserted_at = inputs.durable_task_inserted_at
       AND e.node_id = inputs.node_id
       AND e.branch_id = inputs.branch_id
+      AND e.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+      AND e.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
     RETURNING e.*
 ), max_satisfied_orders_to_apply AS (
     SELECT durable_task_id, durable_task_inserted_at, MAX(satisfied_order) AS satisfied_order
@@ -223,11 +233,15 @@ WITH inputs AS (
     SET latest_satisfied_order = GREATEST(lf.latest_satisfied_order, so.satisfied_order)
     FROM max_satisfied_orders_to_apply so
     WHERE (lf.durable_task_id, lf.durable_task_inserted_at) = (so.durable_task_id, so.durable_task_inserted_at)
+      AND lf.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+      AND lf.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
 )
 
 SELECT updated.*, llf.latest_invocation_count AS invocation_count
 FROM updated
 JOIN v1_durable_event_log_file llf ON (llf.durable_task_id, llf.durable_task_inserted_at) = (updated.durable_task_id, updated.durable_task_inserted_at)
+WHERE llf.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+    AND llf.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
 ;
 
 -- name: ListSatisfiedEntries :many
@@ -288,6 +302,55 @@ RETURNING *
 ;
 
 
+-- name: BulkGetDurableEventLogEntriesAfterLatestNode :many
+-- IMPORTANT: must run after the log file rows are locked in the same transaction.
+WITH inputs AS (
+    SELECT
+        UNNEST(@durableTaskIds::BIGINT[]) AS durable_task_id,
+        UNNEST(@durableTaskInsertedAts::TIMESTAMPTZ[]) AS durable_task_inserted_at,
+        UNNEST(@entryCounts::BIGINT[]) AS entry_count
+), branches AS (
+    SELECT
+        lf.durable_task_id,
+        lf.durable_task_inserted_at,
+        lf.latest_node_id,
+        lf.latest_invocation_count,
+        i.entry_count,
+        lf.latest_branch_id AS branch_id
+    FROM inputs i
+    JOIN v1_durable_event_log_file lf
+        ON (lf.durable_task_id, lf.durable_task_inserted_at) = (i.durable_task_id, i.durable_task_inserted_at)
+    WHERE lf.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+        AND lf.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
+
+    UNION
+
+    SELECT
+        lf.durable_task_id,
+        lf.durable_task_inserted_at,
+        lf.latest_node_id,
+        lf.latest_invocation_count,
+        i.entry_count,
+        bp.parent_branch_id AS branch_id
+    FROM inputs i
+    JOIN v1_durable_event_log_file lf
+        ON (lf.durable_task_id, lf.durable_task_inserted_at) = (i.durable_task_id, i.durable_task_inserted_at)
+    JOIN v1_durable_event_log_branch_point bp
+        ON (bp.durable_task_id, bp.durable_task_inserted_at) = (lf.durable_task_id, lf.durable_task_inserted_at)
+    WHERE lf.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+        AND lf.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
+        AND bp.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+        AND bp.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
+)
+SELECT e.*, b.latest_invocation_count AS invocation_count
+FROM branches b
+JOIN v1_durable_event_log_entry e
+    ON (e.durable_task_id, e.durable_task_inserted_at, e.branch_id) = (b.durable_task_id, b.durable_task_inserted_at, b.branch_id)
+    AND e.node_id > b.latest_node_id
+    AND e.node_id <= b.latest_node_id + b.entry_count
+WHERE e.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+    AND e.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ;
+
 -- name: BulkGetDurableEventLogEntries :many
 WITH inputs AS (
     SELECT
@@ -300,7 +363,11 @@ SELECT e.*, lf.latest_invocation_count AS invocation_count
 FROM v1_durable_event_log_entry e
 JOIN inputs i
     ON (e.durable_task_id, e.durable_task_inserted_at, e.branch_id, e.node_id) = (i.durable_task_id, i.durable_task_inserted_at, i.branch_id, i.node_id)
-JOIN v1_durable_event_log_file lf ON (lf.durable_task_id, lf.durable_task_inserted_at) = (e.durable_task_id, e.durable_task_inserted_at);
+JOIN v1_durable_event_log_file lf ON (lf.durable_task_id, lf.durable_task_inserted_at) = (e.durable_task_id, e.durable_task_inserted_at)
+WHERE e.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+    AND e.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
+    AND lf.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+    AND lf.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ;
 
 -- name: GetDurableEventLogEntriesByChildTaskExternalIds :many
 SELECT e.*, lf.latest_invocation_count AS invocation_count
@@ -324,6 +391,7 @@ WITH inputs AS (
         UNNEST(@nodeIds::BIGINT[]) AS node_id,
         UNNEST(@branchIds::BIGINT[]) AS branch_id,
         UNNEST(@idempotencyKeys::BYTEA[]) AS idempotency_key,
+        UNNEST(@idempotencyKeysIgnoringInputKeyOrder::BYTEA[]) AS idempotency_key_ignoring_input_key_order,
         UNNEST(@isSatisfieds::BOOLEAN[]) AS is_satisfied,
         UNNEST(@isTriggereds::BOOLEAN[]) AS is_triggered,
         UNNEST(@userMessages::TEXT[]) AS user_message,
@@ -341,6 +409,8 @@ WITH inputs AS (
         END AS satisfied_order
     FROM inputs i
     JOIN v1_durable_event_log_file lf ON (lf.durable_task_id, lf.durable_task_inserted_at) = (i.durable_task_id, i.durable_task_inserted_at)
+    WHERE lf.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+      AND lf.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
 ), inserts AS (
     INSERT INTO v1_durable_event_log_entry (
         tenant_id,
@@ -353,6 +423,7 @@ WITH inputs AS (
         node_id,
         branch_id,
         idempotency_key,
+        idempotency_key_ignoring_input_key_order,
         is_satisfied,
         satisfied_at,
         satisfied_order,
@@ -374,6 +445,7 @@ WITH inputs AS (
         i.node_id,
         i.branch_id,
         i.idempotency_key,
+        i.idempotency_key_ignoring_input_key_order,
         i.is_satisfied,
         CASE WHEN i.satisfied_order IS NOT NULL THEN NOW() END,
         i.satisfied_order,
@@ -393,11 +465,15 @@ WITH inputs AS (
         GROUP BY durable_task_id, durable_task_inserted_at
     ) so
     WHERE (lf.durable_task_id, lf.durable_task_inserted_at) = (so.durable_task_id, so.durable_task_inserted_at)
+      AND lf.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+      AND lf.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
 )
 
 SELECT i.*, lf.latest_invocation_count AS invocation_count
 FROM inserts i
 JOIN v1_durable_event_log_file lf ON (lf.durable_task_id, lf.durable_task_inserted_at) = (i.durable_task_id, i.durable_task_inserted_at)
+WHERE lf.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+    AND lf.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
 ;
 
 -- name: GetDurableTaskLogFiles :many
@@ -414,15 +490,53 @@ WHERE (lf.durable_task_id, lf.durable_task_inserted_at, lf.tenant_id) IN (
     SELECT durable_task_id, durable_task_inserted_at, tenant_id
     FROM inputs
 )
+    AND lf.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+    AND lf.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
 ;
 
 -- name: ClaimDurableEventLogEntriesForTrigger :many
 WITH inputs AS (
     SELECT
-        UNNEST(@nodeIds::BIGINT[]) AS node_id,
-        UNNEST(@branchIds::BIGINT[]) AS branch_id,
-        UNNEST(@durableTaskIds::BIGINT[]) AS durable_task_id,
-        UNNEST(@durableTaskInsertedAts::TIMESTAMPTZ[]) AS durable_task_inserted_at
+        UNNEST((SELECT @nodeIds::BIGINT[])) AS node_id,
+        UNNEST((SELECT @branchIds::BIGINT[])) AS branch_id,
+        UNNEST((SELECT @durableTaskIds::BIGINT[])) AS durable_task_id,
+        UNNEST((SELECT @durableTaskInsertedAts::TIMESTAMPTZ[])) AS durable_task_inserted_at
+), cancelled_durable_tasks AS MATERIALIZED (
+    -- a durable task whose current retry is cancelled must not spawn new work. Earlier retries'
+    -- events don't count, so a replayed task triggers its entries again.
+    -- MATERIALIZED runs the lookup once per task rather than once per entry.
+    SELECT
+        t.id,
+        t.inserted_at
+    FROM
+        v1_task t
+    WHERE
+        (t.id, t.inserted_at) IN (
+            SELECT durable_task_id, durable_task_inserted_at
+            FROM inputs
+        )
+        AND t.inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+        AND t.inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
+        -- a cancellation deletes the v1_task_runtime, so a task which still has one for its current
+        -- retry, running or evicted, is not cancelled. The v1_task_event lookup reads every event of
+        -- the task, one or more per child it spawned, so it only runs for tasks without a runtime.
+        AND NOT EXISTS (
+            SELECT 1
+            FROM v1_task_runtime tr
+            WHERE tr.task_id = t.id
+                AND tr.task_inserted_at = t.inserted_at
+                AND tr.retry_count = t.retry_count
+        )
+        AND EXISTS (
+            SELECT 1
+            FROM v1_task_event te
+            WHERE te.task_id = t.id
+                AND te.task_inserted_at = t.inserted_at
+                AND te.task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+                AND te.task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
+                AND te.retry_count = t.retry_count
+                AND te.event_type = 'CANCELLED'
+        )
 ), to_claim AS (
     SELECT
         e.durable_task_id,
@@ -438,6 +552,14 @@ WITH inputs AS (
             AND e.branch_id = i.branch_id
     WHERE
         e.triggered_at IS NULL
+        AND NOT EXISTS (
+            SELECT 1
+            FROM cancelled_durable_tasks c
+            WHERE c.id = e.durable_task_id
+                AND c.inserted_at = e.durable_task_inserted_at
+        )
+        AND e.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+        AND e.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
     ORDER BY e.durable_task_id, e.durable_task_inserted_at, e.branch_id, e.node_id
     FOR UPDATE
 )
@@ -449,6 +571,8 @@ WHERE e.durable_task_id = c.durable_task_id
   AND e.durable_task_inserted_at = c.durable_task_inserted_at
   AND e.branch_id = c.branch_id
   AND e.node_id = c.node_id
+  AND e.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+  AND e.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
 RETURNING e.*
 ;
 
@@ -465,13 +589,16 @@ LIMIT @eventLogLimit::BIGINT
 ;
 
 -- name: BulkUpsertDurableChildSignalCreatedEvents :many
+-- IMPORTANT: must run after the log file rows are locked in the same transaction, so that the
+-- invocation count it checks cannot change before commit.
 WITH input AS (
     SELECT
         UNNEST(@tenantIds::UUID[]) AS tenant_id,
         UNNEST(@durableTaskIds::BIGINT[]) AS task_id,
         UNNEST(@durableTaskInsertedAts::TIMESTAMPTZ[]) AS task_inserted_at,
         UNNEST(@eventKeys::TEXT[]) AS event_key,
-        UNNEST(@childExternalIds::UUID[]) AS child_external_id
+        UNNEST(@childExternalIds::UUID[]) AS child_external_id,
+        UNNEST(@invocationCounts::INTEGER[]) AS invocation_count
 )
 
 INSERT INTO v1_task_event (
@@ -492,10 +619,41 @@ SELECT
     i.event_key,
     i.child_external_id
 FROM input i
+JOIN v1_durable_event_log_file lf
+    ON (lf.durable_task_id, lf.durable_task_inserted_at, lf.tenant_id) = (i.task_id, i.task_inserted_at, i.tenant_id)
+    AND lf.latest_invocation_count = i.invocation_count
+WHERE lf.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+    AND lf.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
 ON CONFLICT (tenant_id, task_id, task_inserted_at, event_type, event_key) WHERE event_key IS NOT NULL
 DO UPDATE SET child_external_id = COALESCE(v1_task_event.child_external_id, EXCLUDED.child_external_id)
 RETURNING
     v1_task_event.task_id,
     v1_task_event.event_key,
     v1_task_event.child_external_id
+;
+
+-- name: ListUnsatisfiedRunEntriesForChildTaskExternalIds :many
+WITH inputs AS (
+    SELECT
+        UNNEST(@durableTaskIds::BIGINT[]) AS durable_task_id,
+        UNNEST(@durableTaskInsertedAts::TIMESTAMPTZ[]) AS durable_task_inserted_at,
+        UNNEST(@childTaskExternalIds::UUID[]) AS child_task_external_id
+)
+
+SELECT
+    durable_task_id,
+    durable_task_inserted_at,
+    branch_id,
+    node_id,
+    child_task_external_id
+FROM v1_durable_event_log_entry
+WHERE
+    kind = 'RUN'
+    AND NOT is_satisfied
+    AND durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+    AND durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
+    AND (durable_task_id, durable_task_inserted_at, child_task_external_id) IN (
+        SELECT durable_task_id, durable_task_inserted_at, child_task_external_id
+        FROM inputs
+    )
 ;

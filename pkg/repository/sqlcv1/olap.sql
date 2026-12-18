@@ -11,11 +11,8 @@ SELECT
     create_v1_range_partition('v1_payloads_olap'::text, @date::date) AS v1_payloads_olap,
     create_v1_range_partition('v1_agg_task_statuses_minute_olap'::text, @date::date, 70) AS v1_agg_task_statuses_minute_olap,
     create_v1_range_partition('v1_agg_task_events_minute_olap'::text, @date::date, 70) AS v1_agg_task_events_minute_olap,
-    create_v1_range_partition('v1_agg_events_minute_olap'::text, @date::date, 70) AS v1_agg_events_minute_olap
-;
-
--- name: CreateOLAPOptionalTablePartitions :one
-SELECT
+    create_v1_range_partition('v1_agg_events_minute_olap'::text, @date::date, 70) AS v1_agg_events_minute_olap,
+    create_v1_range_partition('v1_agg_stream_bytes_minute_olap'::text, @date::date, 70) AS v1_agg_stream_bytes_minute_olap,
     create_v1_range_partition('v1_events_olap'::text, @date::date) AS v1_events_olap,
     create_v1_range_partition('v1_event_to_run_olap'::text, @date::date) AS v1_event_to_run_olap,
     create_v1_weekly_range_partition('v1_event_lookup_table_olap'::text, @date::date) AS v1_event_lookup_table_olap,
@@ -24,13 +21,10 @@ SELECT
     create_v1_range_partition('v1_task_events_olap'::text, @date::date) AS v1_task_events_olap,
     create_v1_range_partition('v1_dag_to_task_olap'::text, @date::date) AS v1_dag_to_task_olap,
     create_v1_monthly_range_partition('v1_lookup_table_olap'::text, @date::date) AS v1_lookup_table_olap,
-    create_v1_monthly_range_partition('v1_statuses_olap'::text, @date::date) AS v1_statuses_olap
-;
-
--- name: CreateOLAPOtelPartitions :exec
-SELECT
-    create_v1_range_partition('v1_otel_trace_olap'::text, @date::date),
-    create_v1_range_partition('v1_otel_trace_lookup_olap'::text, @date::date)
+    create_v1_monthly_range_partition('v1_statuses_olap'::text, @date::date) AS v1_statuses_olap,
+    create_v1_range_partition('v1_otel_trace_olap'::text, @date::date) AS v1_otel_trace_olap,
+    create_v1_range_partition('v1_otel_trace_lookup_olap'::text, @date::date) AS v1_otel_trace_lookup_olap,
+    create_v1_range_partition('v1_audit_log'::text, @date::date) AS v1_audit_log
 ;
 
 -- name: GetOLAPAggregateRetainedFrom :one
@@ -191,189 +185,142 @@ ANALYZE v1_agg_task_events_minute_delta_olap;
 ANALYZE v1_agg_events_minute_delta_olap;
 
 -- name: ListOLAPPartitionsBeforeDate :many
-WITH task_partitions AS (
-    SELECT 'v1_tasks_olap' AS parent_table, p::text as partition_name FROM get_v1_partitions_before_date('v1_tasks_olap'::text, @date::date) AS p
-), dag_partitions AS (
-    SELECT 'v1_dags_olap' AS parent_table, p::text as partition_name FROM get_v1_partitions_before_date('v1_dags_olap', @date::date) AS p
-), runs_partitions AS (
-    SELECT 'v1_runs_olap' AS parent_table, p::text as partition_name FROM get_v1_partitions_before_date('v1_runs_olap', @date::date) AS p
-), events_partitions AS (
-    SELECT 'v1_events_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_partitions_before_date('v1_events_olap', @date::date) AS p
-), event_trigger_partitions AS (
-    SELECT 'v1_event_to_run_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_partitions_before_date('v1_event_to_run_olap', @date::date) AS p
-), events_lookup_table_partitions AS (
-    SELECT 'v1_event_lookup_table_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_weekly_partitions_before_date('v1_event_lookup_table_olap', @date::date) AS p
-), incoming_webhook_validation_failure_partitions AS (
-    SELECT 'v1_incoming_webhook_validation_failures_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_partitions_before_date('v1_incoming_webhook_validation_failures_olap', @date::date) AS p
-), cel_evaluation_failures_partitions AS (
-    SELECT 'v1_cel_evaluation_failures_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_partitions_before_date('v1_cel_evaluation_failures_olap', @date::date) AS p
-), payloads_partitions AS (
-    SELECT 'v1_payloads_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_partitions_before_date('v1_payloads_olap', @date::date) AS p
-), otel_trace_partitions AS (
-    SELECT 'v1_otel_trace_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_partitions_before_date('v1_otel_trace_olap', @date::date) AS p
-), otel_trace_lookup_partitions AS (
-    SELECT 'v1_otel_trace_lookup_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_partitions_before_date('v1_otel_trace_lookup_olap', @date::date) AS p
-), task_events_partitions AS (
-    SELECT 'v1_task_events_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_partitions_before_date('v1_task_events_olap', @date::date) AS p
-), dag_to_task_partitions AS (
-    SELECT 'v1_dag_to_task_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_partitions_before_date('v1_dag_to_task_olap', @date::date) AS p
-), lookup_table_partitions AS (
-    SELECT 'v1_lookup_table_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_monthly_partitions_before_date('v1_lookup_table_olap', @date::date) AS p
-), statuses_partitions AS (
-    SELECT 'v1_statuses_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_monthly_partitions_before_date('v1_statuses_olap', @date::date) AS p
-), agg_task_statuses_partitions AS (
-    SELECT 'v1_agg_task_statuses_minute_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_partitions_before_date('v1_agg_task_statuses_minute_olap', @date::date) AS p
-), agg_task_events_partitions AS (
-    SELECT 'v1_agg_task_events_minute_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_partitions_before_date('v1_agg_task_events_minute_olap', @date::date) AS p
-), agg_events_partitions AS (
-    SELECT 'v1_agg_events_minute_olap' AS parent_table, p::TEXT AS partition_name FROM get_v1_partitions_before_date('v1_agg_events_minute_olap', @date::date) AS p
-), candidates AS (
+WITH partitioned_tables AS (
     SELECT
-        *
-    FROM
-        task_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        dag_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        runs_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        events_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        event_trigger_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        events_lookup_table_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        incoming_webhook_validation_failure_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        cel_evaluation_failures_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        payloads_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        otel_trace_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        otel_trace_lookup_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        task_events_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        dag_to_task_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        lookup_table_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        statuses_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        agg_task_statuses_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        agg_task_events_partitions
-
-    UNION ALL
-
-    SELECT
-        *
-    FROM
-        agg_events_partitions
+        SPLIT_PART(entry, ':', 1) AS parent_table,
+        SPLIT_PART(entry, ':', 2) AS partition_frequency
+    FROM UNNEST(ARRAY[
+        'v1_tasks_olap:daily',
+        'v1_dags_olap:daily',
+        'v1_runs_olap:daily',
+        'v1_events_olap:daily',
+        'v1_event_to_run_olap:daily',
+        'v1_event_lookup_table_olap:weekly',
+        'v1_incoming_webhook_validation_failures_olap:daily',
+        'v1_cel_evaluation_failures_olap:daily',
+        'v1_payloads_olap:daily',
+        'v1_otel_trace_olap:daily',
+        'v1_otel_trace_lookup_olap:daily',
+        'v1_task_events_olap:daily',
+        'v1_dag_to_task_olap:daily',
+        'v1_lookup_table_olap:monthly',
+        'v1_statuses_olap:monthly',
+        'v1_agg_task_statuses_minute_olap:daily',
+        'v1_agg_task_events_minute_olap:daily',
+        'v1_agg_events_minute_olap:daily',
+        'v1_agg_stream_bytes_minute_olap:daily'
+    ]::TEXT[]) AS entry
 )
 
+SELECT t.parent_table::TEXT AS parent_table, p::TEXT AS partition_name
+FROM partitioned_tables t, get_v1_partitions_before_date(t.parent_table, @date::DATE) AS p
+WHERE t.partition_frequency = 'daily'
+
+UNION ALL
+
+SELECT t.parent_table::TEXT AS parent_table, p::TEXT AS partition_name
+FROM partitioned_tables t, get_v1_weekly_partitions_before_date(t.parent_table, @date::DATE) AS p
+WHERE t.partition_frequency = 'weekly'
+
+UNION ALL
+
+SELECT t.parent_table::TEXT AS parent_table, p::TEXT AS partition_name
+FROM partitioned_tables t, get_v1_monthly_partitions_before_date(t.parent_table, @date::DATE) AS p
+WHERE t.partition_frequency = 'monthly'
+;
+
+-- name: CreateAuditLogs :exec
+INSERT INTO v1_audit_log (id, inserted_at, tenant_id, actor_type, actor_id, action, correlation_id, resource_id, resource_type, ip_address, user_agent)
+SELECT id, inserted_at, tenant_id, actor_type, actor_id, action, correlation_id, resource_id, resource_type, ip_address, user_agent
+FROM jsonb_populate_recordset(NULL::v1_audit_log, @entries::JSONB)
+ON CONFLICT (tenant_id, inserted_at, id) DO NOTHING;
+
+-- name: ListAuditLogPartitionsBeforeDate :many
+WITH partitions AS (
+    SELECT
+        p::TEXT AS partition_name,
+        TO_DATE(RIGHT(p::TEXT, 8), 'YYYYMMDD') AS partition_date
+    FROM get_v1_partitions_before_date('v1_audit_log', @date::DATE) AS p
+)
+
+SELECT
+    partition_name,
+    partition_date,
+    partition_date::TIMESTAMPTZ AS lower_bound,
+    (partition_date + 1)::TIMESTAMPTZ AS upper_bound
+FROM partitions
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM v1_audit_log_archive_cursor c
+    WHERE c.is_completed AND c.partition_date = partitions.partition_date
+)
+ORDER BY partition_date ASC
+;
+
+-- name: ListAuditLogsInRangeAfterCursor :many
 SELECT *
-FROM candidates
+FROM v1_audit_log
 WHERE
-    CASE
-        WHEN @shouldManageOptionalTablePartitions::BOOLEAN THEN TRUE
-        ELSE parent_table NOT IN (
-            'v1_events_olap',
-            'v1_event_to_run_olap',
-            'v1_event_lookup_table_olap',
-            'v1_cel_evaluation_failures_olap',
-            'v1_incoming_webhook_validation_failures_olap',
-            'v1_task_events_olap',
-            'v1_dag_to_task_olap',
-            'v1_lookup_table_olap',
-            'v1_statuses_olap'
-        )
-    END
-    AND CASE
-        WHEN @shouldPartitionOtelTables::BOOLEAN THEN TRUE
-        ELSE parent_table NOT IN ('v1_otel_trace_olap', 'v1_otel_trace_lookup_olap')
-    END
+    inserted_at >= @lowerBound::TIMESTAMPTZ
+    AND inserted_at < @upperBound::TIMESTAMPTZ
+    AND (tenant_id, inserted_at, id) > (@cursorTenantId::UUID, @cursorInsertedAt::TIMESTAMPTZ, @cursorId::UUID)
+ORDER BY tenant_id, inserted_at, id
+LIMIT @batchSize::INTEGER
+;
+
+-- name: AcquireOrExtendAuditLogArchiveLease :one
+WITH inputs AS (
+    SELECT
+        @partitionDate::DATE AS partition_date,
+        @leaseProcessId::UUID AS lease_process_id,
+        @leaseExpiresAt::TIMESTAMPTZ AS lease_expires_at,
+        @nextFileIndex::INTEGER AS next_file_index,
+        @lastTenantId::UUID AS last_tenant_id,
+        @lastInsertedAt::TIMESTAMPTZ AS last_inserted_at,
+        @lastId::UUID AS last_id
+), any_lease_held_by_other_process AS (
+    SELECT COALESCE(BOOL_OR(lease_expires_at > NOW()), FALSE) AS lease_exists
+    FROM v1_audit_log_archive_cursor
+    WHERE lease_process_id != @leaseProcessId::UUID
+), to_insert AS (
+    SELECT *
+    FROM inputs
+    WHERE NOT (SELECT lease_exists FROM any_lease_held_by_other_process)
+)
+
+INSERT INTO v1_audit_log_archive_cursor (partition_date, lease_process_id, lease_expires_at, next_file_index, last_tenant_id, last_inserted_at, last_id)
+SELECT partition_date, lease_process_id, lease_expires_at, next_file_index, last_tenant_id, last_inserted_at, last_id
+FROM to_insert
+ON CONFLICT (partition_date)
+DO UPDATE SET
+    -- a process taking over an expired lease resumes from the cursor the previous holder saved
+    next_file_index = CASE
+        WHEN EXCLUDED.lease_process_id = v1_audit_log_archive_cursor.lease_process_id THEN EXCLUDED.next_file_index
+        ELSE v1_audit_log_archive_cursor.next_file_index
+    END,
+    last_tenant_id = CASE
+        WHEN EXCLUDED.lease_process_id = v1_audit_log_archive_cursor.lease_process_id THEN EXCLUDED.last_tenant_id
+        ELSE v1_audit_log_archive_cursor.last_tenant_id
+    END,
+    last_inserted_at = CASE
+        WHEN EXCLUDED.lease_process_id = v1_audit_log_archive_cursor.lease_process_id THEN EXCLUDED.last_inserted_at
+        ELSE v1_audit_log_archive_cursor.last_inserted_at
+    END,
+    last_id = CASE
+        WHEN EXCLUDED.lease_process_id = v1_audit_log_archive_cursor.lease_process_id THEN EXCLUDED.last_id
+        ELSE v1_audit_log_archive_cursor.last_id
+    END,
+
+    lease_process_id = EXCLUDED.lease_process_id,
+    lease_expires_at = EXCLUDED.lease_expires_at
+WHERE v1_audit_log_archive_cursor.lease_expires_at < NOW() OR v1_audit_log_archive_cursor.lease_process_id = @leaseProcessId::UUID
+RETURNING *
+;
+
+-- name: MarkAuditLogArchiveAsCompleted :exec
+UPDATE v1_audit_log_archive_cursor
+SET is_completed = TRUE
+WHERE partition_date = @partitionDate::DATE
 ;
 
 -- name: CreateTaskEventsOLAP :copyfrom
@@ -712,6 +659,7 @@ WITH selected_retry_count AS (
 )
 SELECT
     t.*,
+    r.additional_metadata AS run_additional_metadata,
     (t.dag_id IS NULL)::BOOLEAN AS is_standalone,
     st.readable_status::v1_readable_status_olap as status,
     f.finished_at::timestamptz as finished_at,
@@ -726,6 +674,8 @@ SELECT
     (SELECT retry_count FROM selected_retry_count) as retry_count
 FROM
     v1_tasks_olap t
+LEFT JOIN
+    v1_runs_olap r ON (r.id, r.inserted_at) = (COALESCE(t.dag_id, t.id), COALESCE(t.dag_inserted_at, t.inserted_at))
 LEFT JOIN
     finished_at f ON true
 LEFT JOIN
@@ -767,7 +717,7 @@ WITH input AS (
         t.external_id,
         t.display_name,
         t.input,
-        t.additional_metadata,
+        r.additional_metadata,
         t.readable_status,
         t.parent_task_external_id,
         t.workflow_run_id,
@@ -780,8 +730,12 @@ WITH input AS (
         v1_tasks_olap t
     JOIN
         input i ON i.id = t.id AND i.inserted_at = t.inserted_at
+    LEFT JOIN
+        v1_runs_olap r ON (r.id, r.inserted_at) = (COALESCE(t.dag_id, t.id), COALESCE(t.dag_inserted_at, t.inserted_at))
     WHERE
         t.tenant_id = @tenantId::uuid
+        AND t.inserted_at >= @minTaskInsertedAt::TIMESTAMPTZ
+        AND t.inserted_at <= @maxTaskInsertedAt::TIMESTAMPTZ
 ), relevant_events AS (
     SELECT
         e.*
@@ -790,7 +744,8 @@ WITH input AS (
     JOIN
         tasks t ON t.id = e.task_id AND t.tenant_id = e.tenant_id AND t.inserted_at = e.task_inserted_at
     WHERE
-        e.task_inserted_at >= (SELECT MIN(inserted_at) FROM input)
+        e.task_inserted_at >= @minTaskInsertedAt::TIMESTAMPTZ
+        AND e.task_inserted_at <= @maxTaskInsertedAt::TIMESTAMPTZ
 ), max_retry_counts AS (
     SELECT
         e.tenant_id,
@@ -931,7 +886,7 @@ LEFT JOIN
     task_output o ON o.task_id = t.id
 ORDER BY t.inserted_at DESC, t.id DESC;
 
--- name: FindMinInsertedAtForTaskStatusUpdates :one
+-- name: FindInsertedAtBoundsForTaskStatusUpdates :one
 WITH tenants AS (
     SELECT UNNEST(
         find_matching_tenants_in_task_events_tmp_partition(
@@ -942,7 +897,8 @@ WITH tenants AS (
 )
 
 SELECT
-    MIN(e.task_inserted_at)::TIMESTAMPTZ AS min_inserted_at
+    MIN(e.task_inserted_at)::TIMESTAMPTZ AS min_inserted_at,
+    MAX(e.task_inserted_at)::TIMESTAMPTZ AS max_inserted_at
 FROM tenants t,
     LATERAL list_task_events_tmp(
         @partitionNumber::int,
@@ -1023,6 +979,7 @@ WITH tenants AS (
             (t.tenant_id, t.id, t.inserted_at) = (e.tenant_id, e.task_id, e.task_inserted_at)
     WHERE
         t.inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND t.inserted_at <= @maxInsertedAt::TIMESTAMPTZ
     ORDER BY
         t.tenant_id, t.id, t.inserted_at, t.readable_status
 ), locked_tasks AS (
@@ -1033,6 +990,9 @@ WITH tenants AS (
     JOIN
         distinct_tasks_to_lock dt ON
             (dt.inserted_at, dt.id) = (t.inserted_at, t.id)
+    WHERE
+        t.inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND t.inserted_at <= @maxInsertedAt::TIMESTAMPTZ
     FOR UPDATE
 ), already_in_target_partition AS (
     -- Check if rows already exist in the target partition (with the new readable_status)
@@ -1060,6 +1020,8 @@ WITH tenants AS (
     WHERE
         -- Only consider rows where we would actually change the status
         lt.readable_status != lt.max_readable_status
+        AND t.inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND t.inserted_at <= @maxInsertedAt::TIMESTAMPTZ
 ), deleted_duplicate_tasks AS (
     -- Delete the old rows that already have a copy in the target partition
     DELETE FROM
@@ -1068,6 +1030,8 @@ WITH tenants AS (
         already_in_target_partition ap
     WHERE
         (t.inserted_at, t.id, t.readable_status) = (ap.inserted_at, ap.id, ap.old_readable_status)
+        AND t.inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND t.inserted_at <= @maxInsertedAt::TIMESTAMPTZ
 ), tasks_to_update AS (
     -- Tasks that need updating and don't already exist in target partition
     SELECT
@@ -1099,6 +1063,8 @@ WITH tenants AS (
             (tu.tenant_id, tu.id, tu.inserted_at, tu.retry_count) = (lw.tenant_id, lw.task_id, lw.task_inserted_at, lw.retry_count)
     WHERE
         (t.inserted_at, t.id, t.readable_status) = (tu.inserted_at, tu.id, tu.readable_status)
+        AND t.inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND t.inserted_at <= @maxInsertedAt::TIMESTAMPTZ
         AND
             (
                 -- A newer retry count must always apply, even when the readable
@@ -1370,7 +1336,7 @@ SELECT
 FROM updated_dags ud
 ;
 
--- name: FindMinInsertedAtForDAGStatusUpdates :one
+-- name: FindInsertedAtBoundsForDAGStatusUpdates :one
 WITH tenants AS (
     SELECT UNNEST(
         find_matching_tenants_in_task_status_updates_tmp_partition(
@@ -1381,7 +1347,8 @@ WITH tenants AS (
 )
 
 SELECT
-    MIN(u.dag_inserted_at)::TIMESTAMPTZ AS min_inserted_at
+    MIN(u.dag_inserted_at)::TIMESTAMPTZ AS min_inserted_at,
+    MAX(u.dag_inserted_at)::TIMESTAMPTZ AS max_inserted_at
 FROM tenants t,
     LATERAL list_task_status_updates_tmp(
         @partitionNumber::int,
@@ -1426,6 +1393,7 @@ WITH tenants AS (
         v1_dags_olap d
     WHERE
         d.inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND d.inserted_at <= @maxInsertedAt::TIMESTAMPTZ
         AND (d.inserted_at, d.id, d.tenant_id) IN (
             SELECT
                 dd.dag_inserted_at, dd.dag_id, dd.tenant_id
@@ -1454,6 +1422,7 @@ WITH tenants AS (
             (dt.task_id, dt.task_inserted_at) = (t.id, t.inserted_at)
     WHERE
         dt.dag_inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND dt.dag_inserted_at <= @maxInsertedAt::TIMESTAMPTZ
         AND t.inserted_at >= @minInsertedAt::TIMESTAMPTZ
     -- Note that the ORDER BY seems to help the query planner by pruning partitions earlier. We
     -- have previously seen Postgres use an index-only scan on partitions older than the minInsertedAt,
@@ -1523,6 +1492,8 @@ WITH tenants AS (
     WHERE
         -- Only consider rows where we would actually change the status
         dns.old_readable_status != dns.new_readable_status
+        AND d.inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND d.inserted_at <= @maxInsertedAt::TIMESTAMPTZ
 ), updated_target_partition_dags AS (
     -- Update the existing rows in the target partition
     UPDATE
@@ -1534,6 +1505,8 @@ WITH tenants AS (
         already_in_target_partition ap
     WHERE
         (d.inserted_at, d.id, d.readable_status) = (ap.inserted_at, ap.id, ap.new_readable_status)
+        AND d.inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND d.inserted_at <= @maxInsertedAt::TIMESTAMPTZ
     RETURNING
         d.tenant_id, d.id, d.inserted_at, d.readable_status, d.external_id, d.workflow_id
 ), deleted_duplicate_dags AS (
@@ -1544,6 +1517,8 @@ WITH tenants AS (
         already_in_target_partition ap
     WHERE
         (d.inserted_at, d.id, d.readable_status) = (ap.inserted_at, ap.id, ap.old_readable_status)
+        AND d.inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND d.inserted_at <= @maxInsertedAt::TIMESTAMPTZ
 ), dags_to_update AS (
     -- DAGs that need updating and don't already exist in target partition
     SELECT DISTINCT ON (dns.tenant_id, dns.id, dns.inserted_at)
@@ -1572,6 +1547,8 @@ WITH tenants AS (
     WHERE
         (d.inserted_at, d.id, d.readable_status) = (dtu.inserted_at, dtu.id, dtu.old_readable_status)
         AND dtu.old_readable_status != dtu.new_readable_status
+        AND d.inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND d.inserted_at <= @maxInsertedAt::TIMESTAMPTZ
     RETURNING
         d.tenant_id, d.id, d.inserted_at, d.readable_status, d.external_id, d.workflow_id
 ), all_result_dags AS (
@@ -1657,7 +1634,7 @@ WITH input AS (
             WHEN @includePayloads::BOOLEAN THEN d.input
             ELSE '{}'::JSONB
         END::JSONB AS input,
-        d.additional_metadata,
+        r.additional_metadata,
         d.workflow_version_id,
         d.parent_task_external_id,
         d.idempotency_key,
@@ -1665,7 +1642,13 @@ WITH input AS (
     FROM input i
     JOIN v1_runs_olap r ON (i.id, i.inserted_at) = (r.id, r.inserted_at)
     JOIN v1_dags_olap d ON (r.id, r.inserted_at) = (d.id, d.inserted_at)
-    WHERE r.tenant_id = @tenantId::uuid AND r.kind = 'DAG'
+    WHERE
+        r.tenant_id = @tenantId::uuid
+        AND r.kind = 'DAG'
+        AND r.inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND r.inserted_at <= @maxInsertedAt::TIMESTAMPTZ
+        AND d.inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND d.inserted_at <= @maxInsertedAt::TIMESTAMPTZ
 ), relevant_events AS (
     SELECT r.run_id, e.*
     FROM runs r
@@ -1673,8 +1656,9 @@ WITH input AS (
     JOIN v1_task_events_olap e ON (e.task_id, e.task_inserted_at) = (dt.task_id, dt.task_inserted_at)
     WHERE
         e.tenant_id = @tenantId::uuid
-        AND dt.dag_inserted_at >= (SELECT MIN(inserted_at) FROM input)
-        AND e.task_inserted_at >= (SELECT MIN(inserted_at) FROM input)
+        AND dt.dag_inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND dt.dag_inserted_at <= @maxInsertedAt::TIMESTAMPTZ
+        AND e.task_inserted_at >= @minInsertedAt::TIMESTAMPTZ
 ), max_retry_count AS (
     SELECT run_id, MAX(retry_count) AS max_retry_count
     FROM relevant_events
@@ -1683,11 +1667,28 @@ WITH input AS (
     SELECT
         e.run_id,
         MIN(e.inserted_at)::timestamptz AS created_at,
-        MIN(e.inserted_at) FILTER (WHERE e.readable_status = 'RUNNING')::timestamptz AS started_at,
         MAX(e.inserted_at) FILTER (WHERE e.readable_status IN ('COMPLETED', 'CANCELLED', 'FAILED'))::timestamptz AS finished_at
     FROM
         relevant_events e
     JOIN max_retry_count mrc ON (e.run_id, e.retry_count) = (mrc.run_id, mrc.max_retry_count)
+    GROUP BY e.run_id
+), task_max_retry_counts AS (
+    SELECT run_id, task_id, task_inserted_at, MAX(retry_count) AS max_retry_count
+    FROM relevant_events
+    WHERE NOT is_dag_orchestrator
+    GROUP BY run_id, task_id, task_inserted_at
+), task_timings AS (
+    -- An operator DAG's orchestrator starts before the DAG's first task and finishes after its last one, so
+    -- the run's times come from its tasks, and the orchestrator's events only stand in for the finish time of
+    -- a run that ended before any task did.
+    SELECT
+        e.run_id,
+        MIN(e.inserted_at) FILTER (WHERE e.event_type = 'STARTED')::timestamptz AS started_at,
+        MAX(e.inserted_at) FILTER (WHERE e.readable_status IN ('COMPLETED', 'CANCELLED', 'FAILED'))::timestamptz AS finished_at
+    FROM
+        relevant_events e
+    JOIN task_max_retry_counts mrc ON (e.run_id, e.task_id, e.task_inserted_at, e.retry_count) = (mrc.run_id, mrc.task_id, mrc.task_inserted_at, mrc.max_retry_count)
+    WHERE NOT e.is_dag_orchestrator
     GROUP BY e.run_id
 ), error_message AS (
     SELECT
@@ -1718,8 +1719,8 @@ WITH input AS (
 SELECT
     r.*,
     m.created_at,
-    m.started_at,
-    m.finished_at,
+    tt.started_at,
+    COALESCE(tt.finished_at, m.finished_at)::timestamptz AS finished_at,
     e.error_message,
     CASE
         WHEN @includePayloads::BOOLEAN THEN o.output::JSONB
@@ -1731,6 +1732,7 @@ SELECT
     COALESCE(mrc.max_retry_count, 0)::int as retry_count
 FROM runs r
 LEFT JOIN metadata m ON r.run_id = m.run_id
+LEFT JOIN task_timings tt ON r.run_id = tt.run_id
 LEFT JOIN error_message e ON r.run_id = e.run_id
 LEFT JOIN task_output o ON r.run_id = o.run_id
 LEFT JOIN max_retry_count mrc ON r.run_id = mrc.run_id
@@ -1840,7 +1842,7 @@ WITH runs AS (
         r.workflow_id,
         d.display_name AS display_name,
         d.input AS input,
-        d.additional_metadata AS additional_metadata,
+        r.additional_metadata AS additional_metadata,
         d.workflow_version_id AS workflow_version_id,
         d.parent_task_external_id AS parent_task_external_id,
         d.payload_reference_id AS payload_reference_id
@@ -1868,7 +1870,7 @@ WITH runs AS (
         r.workflow_id,
         t.display_name AS display_name,
         t.input AS input,
-        t.additional_metadata AS additional_metadata,
+        r.additional_metadata AS additional_metadata,
         t.workflow_version_id AS workflow_version_id,
         NULL::UUID AS parent_task_external_id,
         t.payload_reference_id AS payload_reference_id
@@ -1906,10 +1908,15 @@ WITH runs AS (
     FROM relevant_events
     GROUP BY task_id
 ), metadata AS (
+    -- An operator DAG's orchestrator starts before the DAG's first task and finishes after its last one, so
+    -- its events only stand in for the finish time of a run that ended before any task did.
     SELECT
         MIN(e.inserted_at)::timestamptz AS created_at,
-        MIN(e.inserted_at) FILTER (WHERE e.readable_status = 'RUNNING')::timestamptz AS started_at,
-        MAX(e.inserted_at) FILTER (WHERE e.readable_status IN ('COMPLETED', 'CANCELLED', 'FAILED'))::timestamptz AS finished_at,
+        MIN(e.inserted_at) FILTER (WHERE e.event_type = 'STARTED' AND NOT e.is_dag_orchestrator)::timestamptz AS started_at,
+        COALESCE(
+            MAX(e.inserted_at) FILTER (WHERE e.readable_status IN ('COMPLETED', 'CANCELLED', 'FAILED') AND NOT e.is_dag_orchestrator),
+            MAX(e.inserted_at) FILTER (WHERE e.readable_status IN ('COMPLETED', 'CANCELLED', 'FAILED'))
+        )::timestamptz AS finished_at,
         JSON_AGG(JSON_BUILD_OBJECT('task_id', e.task_id,'task_inserted_at', e.task_inserted_at)) AS task_metadata
     FROM
         relevant_events e
@@ -2023,6 +2030,18 @@ WHERE
     lt.external_id = ANY(@externalIds::uuid[])
     AND lt.tenant_id = @tenantId::uuid
 LIMIT 10000
+;
+
+-- name: ListFailedWorkflowRunsByFinishedAt :many
+SELECT id, inserted_at, kind, external_id
+FROM v1_runs_olap
+WHERE
+    tenant_id = @tenantId::uuid
+    AND readable_status = 'FAILED'
+    AND finished_at > @lower::timestamptz
+    AND finished_at <= @upper::timestamptz
+ORDER BY finished_at DESC
+LIMIT @rowLimit::integer
 ;
 
 -- name: GetRunsListRecursive :many
@@ -2328,6 +2347,9 @@ WITH input AS (
         input i
     JOIN
         v1_tasks_olap t ON (t.inserted_at, t.id, t.readable_status, t.tenant_id) = (i.inserted_at, i.task_id, i.readable_status, @tenantId::uuid)
+    WHERE
+        t.inserted_at >= @minTaskInsertedAt::TIMESTAMPTZ
+        AND t.inserted_at <= @maxTaskInsertedAt::TIMESTAMPTZ
 ), task_events AS (
     SELECT
         td.task_id,
@@ -2340,7 +2362,8 @@ WITH input AS (
     JOIN
         v1_task_events_olap e ON (e.tenant_id, e.task_id, e.task_inserted_at, e.retry_count) = (td.tenant_id, td.task_id, td.inserted_at, td.latest_retry_count)
     WHERE
-        e.task_inserted_at >= (SELECT MIN(inserted_at) FROM input)
+        e.task_inserted_at >= @minTaskInsertedAt::TIMESTAMPTZ
+        AND e.task_inserted_at <= @maxTaskInsertedAt::TIMESTAMPTZ
 ), task_times AS (
     SELECT
         task_id,
@@ -2531,6 +2554,7 @@ WITH inputs AS (
     WHERE
         (id, inserted_at) IN (SELECT task_id, task_inserted_at FROM inputs)
         AND inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND inserted_at <= @maxInsertedAt::TIMESTAMPTZ
     ORDER BY inserted_at, id
     FOR UPDATE
 ), relevant_events AS MATERIALIZED (
@@ -2539,6 +2563,7 @@ WITH inputs AS (
     WHERE
         (task_id, task_inserted_at) IN (SELECT task_id, task_inserted_at FROM inputs)
         AND task_inserted_at >= @minInsertedAt::TIMESTAMPTZ
+        AND task_inserted_at <= @maxInsertedAt::TIMESTAMPTZ
 ), max_retry_counts AS (
     SELECT
         task_id,
@@ -2566,6 +2591,8 @@ SET
 FROM statuses_from_events s
 WHERE
     (t.id, t.inserted_at) = (s.task_id, s.task_inserted_at)
+    AND t.inserted_at >= @minInsertedAt::TIMESTAMPTZ
+    AND t.inserted_at <= @maxInsertedAt::TIMESTAMPTZ
     AND (
         -- A newer retry count always applies, even when the readable status is
         -- unchanged — same rationale as the guards in UpdateTaskStatuses and
@@ -2592,69 +2619,103 @@ WITH inputs AS (
         UNNEST(@workflowIds::UUID[]) AS workflow_id,
         UNNEST(@workflowVersionIds::UUID[]) AS workflow_version_id,
         UNNEST(@additionalMetadatas::JSONB[]) AS additional_metadata
-)
-INSERT INTO v1_dags_olap (
-    tenant_id,
-    id,
-    inserted_at,
-    external_id,
-    display_name,
-    workflow_id,
-    workflow_version_id,
-    input,
-    additional_metadata,
-    total_tasks,
-    readable_status,
-    latest_retry_count,
-    is_dag_operator
+), upserted_dags AS (
+    INSERT INTO v1_dags_olap (
+        tenant_id,
+        id,
+        inserted_at,
+        external_id,
+        display_name,
+        workflow_id,
+        workflow_version_id,
+        input,
+        total_tasks,
+        readable_status,
+        latest_retry_count,
+        is_dag_operator
+    )
+    SELECT
+        @tenantId::UUID,
+        i.dag_id,
+        i.dag_inserted_at,
+        i.external_id,
+        i.display_name,
+        i.workflow_id,
+        i.workflow_version_id,
+        '{}'::JSONB,
+        0,
+        i.new_readable_status,
+        i.retry_count,
+        TRUE
+    FROM inputs i
+    ORDER BY i.dag_inserted_at, i.dag_id
+    ON CONFLICT (inserted_at, id) DO UPDATE SET
+        readable_status = EXCLUDED.readable_status,
+        latest_retry_count = EXCLUDED.latest_retry_count
+    WHERE
+        v1_dags_olap.tenant_id = @tenantId::UUID
+        AND (
+            -- a newer attempt always applies, so a replay revives a terminal DAG and a straggler
+            -- from the previous attempt can no longer clobber it
+            (
+                EXCLUDED.latest_retry_count > v1_dags_olap.latest_retry_count
+            ) OR
+            -- within an attempt, only move forward through QUEUED -> RUNNING -> terminal
+            (
+                EXCLUDED.latest_retry_count = v1_dags_olap.latest_retry_count
+                AND v1_status_to_priority(EXCLUDED.readable_status) > v1_status_to_priority(v1_dags_olap.readable_status)
+            ) OR
+            -- EVICTED is reversible (a durable restore moves it back to RUNNING) but outranks
+            -- RUNNING by priority, so it needs an explicit escape hatch
+            (
+                EXCLUDED.latest_retry_count = v1_dags_olap.latest_retry_count
+                AND v1_dags_olap.readable_status = 'EVICTED'
+                AND EXCLUDED.readable_status != 'EVICTED'
+            )
+        )
+    RETURNING
+        tenant_id::UUID AS tenant_id,
+        id::BIGINT AS dag_id,
+        inserted_at::TIMESTAMPTZ AS dag_inserted_at,
+        external_id::UUID AS external_id,
+        readable_status::v1_readable_status_olap AS readable_status,
+        workflow_id::UUID AS workflow_id
+), inserted_runs AS (
+    INSERT INTO v1_runs_olap (
+        tenant_id,
+        id,
+        inserted_at,
+        external_id,
+        readable_status,
+        kind,
+        workflow_id,
+        workflow_version_id,
+        additional_metadata,
+        finished_at
+    )
+    SELECT
+        @tenantId::UUID,
+        i.dag_id,
+        i.dag_inserted_at,
+        i.external_id,
+        i.new_readable_status,
+        'DAG',
+        i.workflow_id,
+        i.workflow_version_id,
+        i.additional_metadata,
+        CASE WHEN i.new_readable_status IN ('COMPLETED', 'FAILED', 'CANCELLED') THEN clock_timestamp() END
+    FROM inputs i
+    JOIN upserted_dags d ON (i.dag_id, i.dag_inserted_at) = (d.dag_id, d.dag_inserted_at)
+    ON CONFLICT (inserted_at, id) DO NOTHING
 )
 SELECT
-    @tenantId::UUID,
-    i.dag_id,
-    i.dag_inserted_at,
-    i.external_id,
-    i.display_name,
-    i.workflow_id,
-    i.workflow_version_id,
-    '{}'::JSONB,
-    i.additional_metadata,
-    0,
-    i.new_readable_status,
-    i.retry_count,
-    TRUE
-FROM inputs i
-ORDER BY i.dag_inserted_at, i.dag_id
-ON CONFLICT (inserted_at, id) DO UPDATE SET
-    readable_status = EXCLUDED.readable_status,
-    latest_retry_count = EXCLUDED.latest_retry_count
-WHERE
-    v1_dags_olap.tenant_id = @tenantId::UUID
-    AND (
-        -- a newer attempt always applies, so a replay revives a terminal DAG and a straggler
-        -- from the previous attempt can no longer clobber it
-        (
-            EXCLUDED.latest_retry_count > v1_dags_olap.latest_retry_count
-        ) OR
-        -- within an attempt, only move forward through QUEUED -> RUNNING -> terminal
-        (
-            EXCLUDED.latest_retry_count = v1_dags_olap.latest_retry_count
-            AND v1_status_to_priority(EXCLUDED.readable_status) > v1_status_to_priority(v1_dags_olap.readable_status)
-        ) OR
-        -- EVICTED is reversible (a durable restore moves it back to RUNNING) but outranks
-        -- RUNNING by priority, so it needs an explicit escape hatch
-        (
-            EXCLUDED.latest_retry_count = v1_dags_olap.latest_retry_count
-            AND v1_dags_olap.readable_status = 'EVICTED'
-            AND EXCLUDED.readable_status != 'EVICTED'
-        )
-    )
-RETURNING
-    tenant_id::UUID AS tenant_id,
-    id::BIGINT AS dag_id,
-    inserted_at::TIMESTAMPTZ AS dag_inserted_at,
-    external_id::UUID AS external_id,
-    readable_status::v1_readable_status_olap AS readable_status,
-    workflow_id::UUID AS workflow_id;
+    tenant_id,
+    dag_id,
+    dag_inserted_at,
+    external_id,
+    readable_status,
+    workflow_id
+FROM upserted_dags;
 
 -- name: CreateDagToTaskOLAPSelfMappings :exec
 -- For operator-managed DAGs, maps the DAG to its orchestrator task's events (the orchestrator
@@ -2688,7 +2749,9 @@ WITH inputs AS (
     FROM v1_task_events_olap e
     -- dag operator task ids are the same as the dag ids
     JOIN inputs i ON (e.task_id, e.task_inserted_at) = (i.dag_id, i.dag_inserted_at)
-    WHERE e.task_inserted_at >= (SELECT MIN(dag_inserted_at) FROM inputs)
+    WHERE
+        e.task_inserted_at >= @minDagInsertedAt::TIMESTAMPTZ
+        AND e.task_inserted_at <= @maxDagInsertedAt::TIMESTAMPTZ
     ORDER BY
         e.task_id,
         e.task_inserted_at,
@@ -2702,6 +2765,8 @@ SET
     latest_retry_count = le.retry_count
 FROM latest_event le
 WHERE (d.id, d.inserted_at) = (le.task_id, le.task_inserted_at)
+    AND d.inserted_at >= @minDagInsertedAt::TIMESTAMPTZ
+    AND d.inserted_at <= @maxDagInsertedAt::TIMESTAMPTZ
     AND (
         le.retry_count > d.latest_retry_count
         OR (
@@ -2714,3 +2779,15 @@ WHERE (d.id, d.inserted_at) = (le.task_id, le.task_inserted_at)
             AND le.readable_status != 'EVICTED'
         )
     );
+
+-- name: AddStreamBytes :exec
+-- callers sort by tenant, so concurrent flushes lock rows in the same order
+INSERT INTO v1_agg_stream_bytes_minute_olap AS a (tenant_id, bucket, published_bytes, delivered_bytes)
+SELECT
+    UNNEST(@tenantIds::UUID[]),
+    date_bin('1 minute', NOW(), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+    UNNEST(@publishedBytes::BIGINT[]),
+    UNNEST(@deliveredBytes::BIGINT[])
+ON CONFLICT (tenant_id, bucket) DO UPDATE SET
+    published_bytes = a.published_bytes + EXCLUDED.published_bytes,
+    delivered_bytes = a.delivered_bytes + EXCLUDED.delivered_bytes;

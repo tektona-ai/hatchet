@@ -29,7 +29,7 @@ import { useBreadcrumbs } from '@/hooks/use-breadcrumbs';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useTenantDetails } from '@/hooks/use-tenant';
 import { useTenantHomeRoute } from '@/hooks/use-tenant-home-route';
-import { TenantMember, User } from '@/lib/api';
+import type { TenantMember, User } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { useUserUniverse } from '@/providers/user-universe';
 import { appRoutes } from '@/router';
@@ -70,6 +70,8 @@ function AccountDropdown({ user }: { user?: User }) {
   const { logoutMutation } = useUserUniverse();
   const { theme, setTheme } = useTheme();
   const authDisabled = useAuthDisabled();
+  const { isControlPlaneEnabled } = useControlPlane();
+  const { organizationId } = useTenantDetails();
 
   if (!user) {
     return null;
@@ -107,6 +109,16 @@ function AccountDropdown({ user }: { user?: User }) {
           <p className="truncate text-xs text-muted-foreground">{user.email}</p>
         </div>
         <DropdownMenuSeparator />
+        {isControlPlaneEnabled && organizationId && (
+          <DropdownMenuItem asChild>
+            <Link
+              to={appRoutes.organizationUserRoute.to}
+              params={{ organization: organizationId }}
+            >
+              Multifactor Auth
+            </Link>
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSub>
           <DropdownMenuSubTrigger className="cursor-pointer">
             <ThemeIcon className="mr-2 size-4" />
@@ -162,7 +174,7 @@ export default function TopNav({
   const breadcrumbs = useBreadcrumbs();
   const navigate = useNavigate();
   const matchRoute = useMatchRoute();
-  const params = useParams({ strict: false }) as { tenant?: string };
+  const params: { tenant?: string } = useParams({ strict: false });
   const tenantParamInPath = params.tenant;
   const { homeRoute } = useTenantHomeRoute(tenantParamInPath);
 
@@ -250,9 +262,9 @@ export default function TopNav({
         className="hidden h-16 md:grid md:grid-cols-[var(--v1-sidebar-width)_minmax(0,1fr)_auto] md:items-center"
         style={
           headerSidebarWidth
-            ? ({
+            ? {
                 ['--v1-sidebar-width' as any]: `${headerSidebarWidth}px`,
-              } as React.CSSProperties)
+              }
             : undefined
         }
       >

@@ -95,8 +95,9 @@ type Scheduler struct {
 	// for the contract. Advanced on the run loop, read from any goroutine.
 	capacityEpoch atomic.Uint64
 
-	// warmedSlotTypes tracks (worker, slot type) pairs whose slots have appeared in the
-	// in-memory pool at least once. An empty pool is ambiguous — a worker which has not
+	// warmedSlotTypes tracks (worker, slot type) pairs whose pool contents are known: a
+	// replenish has applied an availability read for the pair, or its slots have been
+	// seen in the in-memory pool. An empty pool is ambiguous — a worker which has not
 	// been replenished yet looks identical to a fully saturated one — so utilization is
 	// only derived from capacity once the pair has warmed up.
 	warmedSlotTypes map[uuid.UUID]map[string]struct{}
@@ -513,8 +514,9 @@ func (s *Scheduler) replenish(ctx context.Context, mustReplenish bool) error {
 	// Phase 3 (run loop): determine which actions should be replenished. Logic is
 	// the following:
 	// - action not seen before: replenish
-	// - zero active slots for an action: replenish
-	// - 50% or more of the last replenished slots have been used: replenish
+	// - action starved (a miss found no free slot of a requested type): replenish
+	// - a pool of one of its workers needs a rebuild (stale, built with no free slot, or
+	//   at most half of the slots free at its build still free): replenish
 	// - more workers available for an action than previously: replenish
 	// - otherwise, do not replenish
 	_, computeActionsSpan := telemetry.NewSpan(ctx, "replenish-compute-actions-to-replenish")
@@ -552,9 +554,7 @@ func (s *Scheduler) replenish(ctx context.Context, mustReplenish bool) error {
 			case storedAction.IsStarved():
 				starvedActions++
 				replenish = true
-			case activeCount == 0:
-				replenish = true
-			case activeCount <= (storedAction.lastReplenishedSlotCount / 2):
+			case storedAction.hasPoolNeedingRebuild(s.poolsByWorker, scanNow):
 				replenish = true
 			case len(workers) > storedAction.lastReplenishedWorkerCount:
 				replenish = true
@@ -712,6 +712,18 @@ func (s *Scheduler) replenish(ctx context.Context, mustReplenish bool) error {
 			slots = append(slots, unackedSlots...)
 			pool.reset(slots, expiresAt)
 
+			// An applied availability read settles the pair's utilization even when
+			// it leaves the pool empty: every slot is then held by a running task. A
+			// worker whose slots are all taken between two snapshots is only ever
+			// seen with an empty pool, so the read is what marks it warm.
+			if _, ok := availableByPool[key]; ok {
+				if s.warmedSlotTypes[key.workerId] == nil {
+					s.warmedSlotTypes[key.workerId] = make(map[string]struct{})
+				}
+
+				s.warmedSlotTypes[key.workerId][key.slotType] = struct{}{}
+			}
+
 			nextPools[key] = pool
 			if nextPoolsByWorker[key.workerId] == nil {
 				nextPoolsByWorker[key.workerId] = make(map[string]*slotPool)
@@ -744,7 +756,7 @@ func (s *Scheduler) replenish(ctx context.Context, mustReplenish bool) error {
 				}
 			}
 
-			if totalSlots == 0 {
+			if totalSlots == 0 && !storedAction.IsStarved() {
 				delete(s.actions, actionId)
 				actionsRemoved++
 				continue
@@ -764,7 +776,6 @@ func (s *Scheduler) replenish(ctx context.Context, mustReplenish bool) error {
 			}
 
 			storedAction.workerIds = actionWorkerIds
-			storedAction.lastReplenishedSlotCount = totalSlots
 			storedAction.lastReplenishedWorkerCount = len(actionWorkerIds)
 		}
 
@@ -872,6 +883,8 @@ type assignSingleResult struct {
 
 	noSlots   bool
 	succeeded bool
+
+	markedStarved bool
 
 	rateLimitResult *scheduleRateLimitResult
 
@@ -1048,6 +1061,7 @@ func (s *Scheduler) tryAssignBatch(
 				for i := range res {
 					if res[i].rateLimitResult == nil && !res[i].toBatch && !res[i].succeeded {
 						res[i].noSlots = false
+						res[i].markedStarved = false
 					}
 				}
 
@@ -1199,6 +1213,7 @@ func (s *Scheduler) handleAssignBatch(
 				}
 
 				s.lookupActionAndMarkStarved(actionId, qis[i].Queue, requests)
+				res[i].markedStarved = true
 			}
 		}
 
@@ -1340,6 +1355,7 @@ func (s *Scheduler) assignSingleton(
 		if (len(candidates) == len(a.workerIds) && isSingleUnitRequest(requests)) ||
 			!hasFreeSlotOfEachType(s.poolsByWorker, a.workerIds, requests, now) {
 			s.markActionStarved(a, qi.Queue, requests)
+			r.markedStarved = true
 		}
 
 		r.noSlots = true
@@ -1550,6 +1566,13 @@ type assignResults struct {
 	schedulingTimedOut []*sqlcv1.V1QueueItem
 	rateLimited        []*scheduleRateLimitResult
 	rateLimitedToMove  []*scheduleRateLimitResult
+
+	unassignedMarkedStarvedCount int
+}
+
+func (r *assignResults) canWaitForRestoredCapacity() bool {
+	return len(r.unassigned) == r.unassignedMarkedStarvedCount &&
+		len(r.assigned)+len(r.buffered)+len(r.batched)+len(r.schedulingTimedOut)+len(r.rateLimited)+len(r.rateLimitedToMove) == 0
 }
 
 func (s *Scheduler) tryAssign(
@@ -1635,6 +1658,7 @@ func (s *Scheduler) tryAssign(
 					batchRateLimited := make([]*scheduleRateLimitResult, 0, len(batchQis))
 					batchRateLimitedToMove := make([]*scheduleRateLimitResult, 0, len(batchQis))
 					batchUnassigned := make([]*sqlcv1.V1QueueItem, 0, len(batchQis))
+					batchUnassignedMarkedStarvedCount := 0
 
 					batchStart := time.Now()
 
@@ -1665,6 +1689,10 @@ func (s *Scheduler) tryAssign(
 							} else {
 								batchUnassigned = append(batchUnassigned, singleRes.qi)
 
+								if singleRes.markedStarved {
+									batchUnassignedMarkedStarvedCount++
+								}
+
 								if !singleRes.noSlots {
 									s.l.Error().Ctx(ctx).Msgf("scheduling failed for queue item %d: expected assignment to fail with either no slots or rate limit exceeded, but failed with neither", singleRes.qi.ID)
 								}
@@ -1691,6 +1719,8 @@ func (s *Scheduler) tryAssign(
 						rateLimited:       batchRateLimited,
 						rateLimitedToMove: batchRateLimitedToMove,
 						unassigned:        batchUnassigned,
+
+						unassignedMarkedStarvedCount: batchUnassignedMarkedStarvedCount,
 					}
 
 					extensionResultsMu.Lock()

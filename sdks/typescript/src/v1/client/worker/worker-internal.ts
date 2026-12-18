@@ -1,4 +1,5 @@
 import HatchetError from '@util/errors/hatchet-error';
+import { serializePayload } from '@hatchet/util/serialize-payload';
 import {
   TaskRunTerminatedError,
   isTaskRunTerminatedError,
@@ -21,6 +22,7 @@ import { NonRetryableError, RetryAfterError } from '@hatchet/v1/task';
 
 import { WorkerLabels } from '@hatchet/clients/dispatcher/dispatcher-client';
 import { applyNamespace } from '@hatchet/util/apply-namespace';
+import { parseJSON } from '@hatchet/util/parse';
 import sleep from '@hatchet/util/sleep';
 import { throwIfAborted } from '@hatchet/util/abort-error';
 import { Context, DurableContext } from './context';
@@ -244,13 +246,17 @@ export class InternalWorker {
 
     try {
       const registeredWorkflow = this.client.admin.putWorkflow(
-        workflowToProto(workflow, { namespace, durable })
+        workflowToProto(workflow, {
+          namespace,
+          durable,
+          requiresAuth: this.client.config.requiresAuth,
+        })
       );
       this.registeredWorkflowPromises.push(registeredWorkflow);
       await registeredWorkflow;
       this.workflow_registry.push(workflow);
     } catch (e: any) {
-      throw new HatchetError(`Could not register workflow: ${e.message}`);
+      throw new HatchetError(`Could not register workflow: ${e.message}`, { cause: e });
     }
 
     this.registerActions(workflow);
@@ -374,19 +380,28 @@ export class InternalWorker {
       }
 
       const run = async () => {
-        const { middleware } = this.client.config;
+        const { middleware, authHandler } = this.client.config;
+
+        const mergeInput = (extra: Record<string, any> | void) => {
+          if (extra === undefined) {
+            return;
+          }
+          const merged = { ...(context.input as any), ...extra };
+          (context as any).input = merged;
+          if ((context as any).data && typeof (context as any).data === 'object') {
+            (context as any).data.input = merged;
+          }
+        };
+
+        if (authHandler) {
+          const auth = action.authContext ? parseJSON(action.authContext) : undefined;
+          mergeInput(await authHandler(auth, context as any));
+        }
 
         if (middleware?.before) {
           const hooks = Array.isArray(middleware.before) ? middleware.before : [middleware.before];
           for (const hook of hooks) {
-            const extra = await hook(context.input, context as any);
-            if (extra !== undefined) {
-              const merged = { ...(context.input as any), ...extra };
-              (context as any).input = merged;
-              if ((context as any).data && typeof (context as any).data === 'object') {
-                (context as any).data.input = merged;
-              }
-            }
+            mergeInput(await hook(context.input, context as any));
           }
         }
 
@@ -596,7 +611,7 @@ export class InternalWorker {
       actionId: action.actionId,
       eventTimestamp: new Date(),
       eventType,
-      eventPayload: JSON.stringify(payload),
+      eventPayload: serializePayload(payload),
       shouldNotRetry,
       retryCount,
     };
@@ -677,7 +692,7 @@ export class InternalWorker {
 
     Object.entries(result).forEach(([id, output]) => {
       try {
-        completedItems.push({ taskRunExternalId: id, eventPayload: JSON.stringify(output) });
+        completedItems.push({ taskRunExternalId: id, eventPayload: serializePayload(output) });
       } catch (e: any) {
         failedItems.push({
           taskRunExternalId: id,

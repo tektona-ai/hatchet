@@ -10,9 +10,9 @@ export function parseGoDuration(period: string): number | null {
     return null;
   }
 
-  const hours = parseInt(match[1] || '0', 10);
-  const minutes = parseInt(match[2] || '0', 10);
-  const seconds = parseInt(match[3] || '0', 10);
+  const hours = Number.parseInt(match[1] || '0', 10);
+  const minutes = Number.parseInt(match[2] || '0', 10);
+  const seconds = Number.parseInt(match[3] || '0', 10);
 
   return (hours * 3600 + minutes * 60 + seconds) * 1000;
 }
@@ -77,23 +77,44 @@ export function formatRetentionPeriod(period: string): string {
   return period;
 }
 
-export type TimeWindowPreset = '1h' | '6h' | '1d' | '7d';
+export const TIME_WINDOW_PRESETS = [
+  '15m',
+  '1h',
+  '4h',
+  '6h',
+  '1d',
+  '7d',
+] as const;
+
+export type TimeWindowPreset = (typeof TIME_WINDOW_PRESETS)[number];
 
 export const TIME_WINDOW_HOURS: Record<TimeWindowPreset, number> = {
+  '15m': 0.25,
   '1h': 1,
+  '4h': 4,
   '6h': 6,
   '1d': 24,
   '7d': 168,
 };
 
 export const TIME_WINDOW_LABELS: Record<TimeWindowPreset, string> = {
+  '15m': '15 minutes',
   '1h': '1 hour',
+  '4h': '4 hours',
   '6h': '6 hours',
   '1d': '1 day',
   '7d': '7 days',
 };
 
-const TIME_WINDOWS_DESC: TimeWindowPreset[] = ['7d', '1d', '6h', '1h'];
+// Empty states only render on the default window (any other window counts as an
+// active filter), so falling back to the default label covers custom ranges.
+export function timeWindowLabel(timeWindow: string): string {
+  return isTimeWindowPreset(timeWindow)
+    ? TIME_WINDOW_LABELS[timeWindow]
+    : '1 day';
+}
+
+const TIME_WINDOWS_DESC = [...TIME_WINDOW_PRESETS].reverse();
 
 export function isTimeWindowPreset(value: string): value is TimeWindowPreset {
   return value in TIME_WINDOW_HOURS;
@@ -125,7 +146,7 @@ export function largestAllowedTimeWindow(period?: string): TimeWindowPreset {
     }
   }
 
-  return '1h';
+  return '15m';
 }
 
 /**
