@@ -19,8 +19,8 @@ const defaultInboxPrefix = "_INBOX_hatchet"
 // connection, on top of the URL and the username and password.
 type ConnConfig struct {
 	// CredsFile is the path of a NATS credentials file (a user JWT and its nkey
-	// seed). nats.go reads it again on every reconnect, so a renewed file takes
-	// effect without a restart.
+	// seed), with an Ed25519 or an ML-DSA user key. It is read again on every
+	// reconnect, so a renewed file takes effect without a restart.
 	CredsFile string
 
 	// CAFile is the path of a PEM CA bundle that the server certificate must
@@ -81,7 +81,7 @@ func connectOptions(l *zerolog.Logger, name, url, username, password string, c C
 	}
 
 	if c.CredsFile != "" {
-		opts = append(opts, natsgo.UserCredentials(c.CredsFile))
+		opts = append(opts, userCredentials(c.CredsFile))
 	}
 
 	if c.CAFile != "" {

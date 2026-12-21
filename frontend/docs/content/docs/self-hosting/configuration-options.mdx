@@ -477,7 +477,9 @@ set while `SERVER_MSGQUEUE_PUBSUB_NATS_TLS_ENABLED` is false.
 For a server in operator mode, point `SERVER_MSGQUEUE_NATS_CREDS_FILE` at a
 credentials file. The client reads the file again on every reconnect, so a
 process that renews the file needs no restart: the server closes the connection
-when the old JWT expires, and the client reconnects with the new one.
+when the old JWT expires, and the client reconnects with the new one. The user
+key in the file can be an Ed25519 key or, with NATS server 2.15.4 or later, a
+post-quantum ML-DSA key. A `-fips` image accepts an Ed25519 key only.
 
 With a credentials file set, Hatchet refuses to start unless the connection uses
 TLS: a `tls://` URL, `SERVER_MSGQUEUE_NATS_CA_FILE` or

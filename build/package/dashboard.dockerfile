@@ -27,7 +27,7 @@ RUN npm run build
 # --platform=$BUILDPLATFORM keeps the Go toolchain native on the builder, and
 # GOOS/GOARCH cross-compile for the target. Without it a multi-arch build
 # compiles the arm64 binary under emulation.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS staticfileserver
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS staticfileserver
 
 WORKDIR /app
 

@@ -3,7 +3,7 @@
 # --platform=$BUILDPLATFORM keeps the Go toolchain running natively on the
 # builder. Without it a multi-arch build emulates the whole compile, which is
 # both very slow and needless: Go cross-compiles, so only GOARCH has to change.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS base
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS base
 WORKDIR /hatchet
 
 ENV CGO_ENABLED=0

@@ -23,7 +23,8 @@ func freeAddress(t *testing.T) string {
 }
 
 func metricsStatus(addr string) (int, error) {
-	client := http.Client{Timeout: time.Second}
+	// An idle or unused connection delays the shutdown of the server.
+	client := http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 
 	resp, err := client.Get("http://" + addr + "/metrics")
 	if err != nil {
