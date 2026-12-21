@@ -1,6 +1,6 @@
 module github.com/hatchet-dev/hatchet
 
-go 1.26.10
+go 1.27.0
 
 require (
 	connectrpc.com/connect v1.21.1
@@ -49,6 +49,7 @@ require (
 	github.com/modal-labs/modal-client/go v0.11.1
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/nats-io/nats.go v1.56.0
+	github.com/nats-io/nkeys v0.5.1
 	github.com/oapi-codegen/runtime v1.9.1
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/parquet-go/parquet-go v0.32.1
@@ -215,7 +216,6 @@ require (
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/muesli/termenv v0.16.0 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
-	github.com/nats-io/nkeys v0.4.16 // indirect
 	github.com/nats-io/nuid v1.0.1 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect
 	github.com/parquet-go/bitpack v1.0.3 // indirect

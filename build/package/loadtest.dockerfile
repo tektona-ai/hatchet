@@ -1,6 +1,6 @@
 # Base Go environment
 # -------------------
-FROM golang:1.26-alpine as base
+FROM golang:1.27-alpine as base
 WORKDIR /hatchet
 
 ENV CGO_ENABLED=0

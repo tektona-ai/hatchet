@@ -3,7 +3,7 @@
 set -uo pipefail
 
 EXPECT_FIPS="${EXPECT_FIPS:-true}"
-GO_IMAGE="${GO_IMAGE:-golang:1.26-alpine}"
+GO_IMAGE="${GO_IMAGE:-golang:1.27-alpine}"
 fail=0
 tmp=$(mktemp -d)
 
