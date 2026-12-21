@@ -3,6 +3,8 @@ package nats
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
@@ -45,7 +47,20 @@ func userCredentials(path string) natsgo.Option {
 	)
 }
 
+// readCreds reads the creds file at path. Like nats.go, it expands environment
+// variables and a leading "~" in path.
 func readCreds(path string) ([]byte, error) {
+	path = os.ExpandEnv(path)
+
+	if rest, ok := strings.CutPrefix(path, "~"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("could not expand creds file path: %w", err)
+		}
+
+		path = filepath.Join(home, rest)
+	}
+
 	// #nosec G304 -- the operator sets the path
 	raw, err := os.ReadFile(path)
 	if err != nil {
